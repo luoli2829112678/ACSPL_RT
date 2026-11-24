@@ -1,0 +1,4 @@
+// 在此注册自定义函数：大写脚本名称、输入参数个数、C++ 桥接函数。
+ACSPL_EXTERNAL_FUNCTION(FUNDEMO1, 0, acspl_ext_fundemo1)
+ACSPL_EXTERNAL_FUNCTION(FUNDEMO2, 1, acspl_ext_fundemo2)
+ACSPL_EXTERNAL_FUNCTION(FUNDEMO3, 2, acspl_ext_fundemo3)

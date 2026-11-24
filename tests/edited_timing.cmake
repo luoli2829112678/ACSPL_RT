@@ -1,0 +1,15 @@
+string(REPEAT "n=n+1; " 200 long_line)
+set(script "INT n\n${long_line}\nSTOP\n")
+string(REPLACE "STOP\n" "n = n + 7\nSTOP\n" script "${script}")
+set(edited "${CMAKE_CURRENT_BINARY_DIR}/edited-timing.prg")
+file(WRITE "${edited}" "${script}")
+execute_process(COMMAND "${CLI}" bench "${edited}" RESULT_VARIABLE bench_result
+    OUTPUT_VARIABLE bench_trace ERROR_VARIABLE bench_error TIMEOUT 10)
+if(NOT bench_result STREQUAL "0" OR NOT bench_trace MATCHES "3 +4 +DONE")
+    message(FATAL_ERROR "Edited timing script failed: ${bench_error}\n${bench_trace}")
+endif()
+execute_process(COMMAND "${CLI}" run "${edited}" --max-line-tokens 4096
+    RESULT_VARIABLE run_result OUTPUT_VARIABLE run_trace ERROR_VARIABLE run_error TIMEOUT 10)
+if(NOT run_result STREQUAL "0" OR NOT run_trace MATCHES "N=207[\r\n]")
+    message(FATAL_ERROR "Inserted statement did not execute: ${run_error}\n${run_trace}")
+endif()
