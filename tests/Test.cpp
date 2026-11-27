@@ -12,6 +12,7 @@
 #include <numeric> // 提供求和，用于计算同一周期的平均耗时。
 #include <initializer_list> // 用于传入一组待核对的变量。
 #include <optional> // 用于区分回归测试的正常终止和提前失败。
+#include <stdexcept>
 #include <string_view> // 读取测试名称和脚本路径。
 #include <vector> // 提供可变长度采样表和断点列表。
 
@@ -47,24 +48,22 @@ int Test::classDemo() { // 测试 C++ 类接口的 Buffer 生命周期和状态�
     ACSPL controller; // 构造被测控制器。
     controller.initialize(); // 初始化控制器并清空已有 Buffer。
     for (auto id : {motion, spare}) { // 两个 Buffer 使用同一脚本，以便比较独立状态。
-        controller.addBuffer(id, path); // 读取脚本并创建尚未使能的 Buffer。
+        controller.addBuffer(id, path); // 读取脚本并创建尚未编译的 Buffer。
     } // 两个 Buffer 均已加载。
     controller.compileProject(); // 一次编译工程中的两个 Buffer。
 
     controller.setBreakpoint(motion, 7); // 在第 7 行 PTP 执行前设置断点。
-    controller.enableBuffer(motion); // 使能主 Buffer，允许启动。
-    controller.startBuffer(motion); // 将执行位置置于待调度状态。
-    if (controller.RT(motion).status != Status::waiting) // READY 初始为 0，第一次调度应返回等待。
+    controller.debugBuffer(motion); // 以调试模式启动主 Buffer。
+    if (controller.RT(motion).status != Status::running || !controller.isWaiting(motion))
         return fail("expected a wait for READY"); // 报告未按预期阻塞的错误。
 
-    controller.disableBuffer(motion); // 在等待中去使能 Buffer，保留执行位置。
-    if (controller.RT(motion).status != Status::paused) // 检查去使能后调度仍保持暂停。
-        return fail("expected a paused buffer"); // 报告去使能后未暂停的错误。
+    controller.pauseBuffer(motion); // 在等待中暂停 Buffer，保留执行位置。
+    if (controller.RT(motion).status != Status::suspended)
+        return fail("expected a suspended buffer");
     controller.setVariableValue(motion, "ready", 1); // 置位 READY，允许 TILL 在恢复后通过。
     controller.setVariableValue(motion, "gain", 3); // 设置计算目标值时使用的增益。
     controller.setVariableValue(motion, "feedback", 4); // 设置模拟位置反馈值。
-    controller.enableBuffer(motion); // 重新使能原 Buffer。
-    controller.startBuffer(motion); // 从原等待位置恢复调度。
+    controller.resumeBuffer(motion); // 从原等待位置恢复调试运行。
 
     for (unsigned i = 0; i < 10 && !controller.getBreakpointPosition(motion); ++i) // 最多推进十个周期，以免断点未命中时无限执行。
         controller.RT(motion); // 执行一个周期，命中断点时停在 PTP 之前。
@@ -77,29 +76,29 @@ int Test::classDemo() { // 测试 C++ 类接口的 Buffer 生命周期和状态�
     std::cout << "Buffer " << motion << " paused at line " << *line // 输出命中的 Buffer 编号和源码位置。
               << ", TARGET=" << target << ", SAMPLE=" << sample << '\n'; // 附上目标值与采样计数。
 
-    controller.startBuffer(motion); // 从命中的断点继续执行。
+    controller.stepBuffer(motion); // 请求在下一个周期单步执行。
     const auto result = controller.RT(motion); // 单步运行 PTP 所在行，提取当前周期结果。
-    if (!result.move || result.move->axis != 0 || result.move->target != 14) // 校验应收到轴 0、目标值 14 的请求。
+    if (result.status != Status::suspended || !result.move || result.move->axis != 0 || result.move->target != 14)
         return fail("expected the motion request"); // 报告运动请求缺失或参数错误。
     // 打印实际发出的模拟运动请求。
     std::cout << "PTP axis=" << result.move->axis << " target=" << result.move->target << '\n';
 
+    controller.startBuffer(motion); // 从单步后的位置恢复连续执行。
     for (unsigned i = 0; i < 10 && controller.getStatus(motion) == Status::running; ++i) // 最多再推进十个周期，等待脚本自然结束。
         controller.RT(motion); // 让执行位置前进一个周期。
-    if (controller.getStatus(motion) != Status::done) // 检查主 Buffer 已进入结束状态。
+    if (controller.getStatus(motion) != Status::compiled || !controller.getFault(motion).empty())
         return fail("buffer did not finish: " + controller.getFault(motion)); // 失败时附上运行时返回的诊断。
-    // 备用 Buffer 应保持已编译且未使能的状态。
-    if (controller.getStatus(spare) != Status::ready || controller.isBufferEnabled(spare)
+    if (controller.getStatus(spare) != Status::compiled
         || controller.getVariableValue(spare, "sample") != 0) // 备用 Buffer 的采样计数也应保持初值。
         return fail("the second buffer changed unexpectedly"); // 报告不同 Buffer 的状态发生串扰。
 
-    controller.resetBuffer(motion); // 复位主 Buffer，清除运行状态与变量。
-    if (controller.getStatus(motion) != Status::ready // 复位后应回到可启动状态。
-        || controller.getVariableValue(motion, "target") != 0 // 目标变量应恢复为零。
-        || controller.getBreakpointPosition(motion) // 当前命中的断点位置应清除。
-        || controller.getBreakpoints(motion) != std::vector<std::size_t>{7}) // 第 7 行的已设置断点应保留。
-        return fail("reset did not restore the expected state"); // 报告复位后状态不符合预期。
-    std::cout << "Buffer " << motion << " reset. Line 7 breakpoint preserved.\n"; // 提示复位成功并说明保留的断点。
+    controller.resetBuffer(motion); // 复位主 Buffer，释放编译结果。
+    if (controller.getStatus(motion) != Status::not_compiled || controller.getBreakpointPosition(motion))
+        return fail("reset did not return the buffer to Not Compiled");
+    controller.compileBuffer(motion);
+    if (controller.getStatus(motion) != Status::compiled || controller.getVariableValue(motion, "target") != 0)
+        return fail("recompiled buffer did not start with initial variables");
+    std::cout << "Buffer " << motion << " reset and recompiled.\n";
     return 0; // 全部类接口检查通过。
 } // 类接口用例结束。
 
@@ -108,7 +107,6 @@ void prepare_test_buffer(ACSPL& controller, ACSPL::BufferId id, const char* file
     const auto path = (std::filesystem::path(ACSPL_TEST_SOURCE_DIR) / "tests" / file).u8string(); // 构造测试脚本路径。
     controller.addBuffer(id, path); // 读入 Buffer 文件。
     controller.compileProject(); // 使用 ACSPL 库统一编译。
-    controller.enableBuffer(id); // 使能待运行的 Buffer。
 } // 结束测试准备。
 } // 结束文件内辅助区域。
 
@@ -133,11 +131,12 @@ int Test::busDemo() { // 模拟总线周期，验证等待、恢复与运动请�
                 return fail("unexpected PTP request"); // 报告输出偏差。
         } // 结束请求检查。
         std::cout << '\n'; // 结束本周期日志。
-        if (tick < 2 && result.status != Status::waiting) // 检查 TILL 确实等待外部输入。
+        if (tick < 2 && (result.status != Status::running || !controller.isWaiting(id)))
             return fail("expected TILL to wait"); // 报告等待状态错误。
-        if (result.status == Status::done) // 检查脚本退出后的状态。
+        if (result.status == Status::compiled) {
+            if (const auto fault = controller.getFault(id); !fault.empty()) return fail(fault);
             return moves == 1 && controller.getVariableValue(id, "sample") == 1 ? 0 : 1; // 请求和等待前赋值各执行一次。
-        if (result.status == Status::fault) return fail(controller.getFault(id)); // 保留库返回的故障诊断。
+        }
     } // 结束总线模拟。
     return fail("bus demo exceeded the cycle limit"); // 发现脚本未结束。
 } // 结束总线 Demo。
@@ -158,10 +157,9 @@ struct CycleSamples { // 按真实执行顺序记录一个周期的统计数据�
 }; // 结束单个周期的样本记录。
 
 const char* timing_status(Status status) { // 格式化计时表中的执行状态。
-    switch (status) { // 正常轨迹只包含运行、等待和完成。
-    case Status::running: return "RUNNING"; // 已推进到下一执行单元。
-    case Status::waiting: return "WAITING"; // 正在等待条件或时间。
-    case Status::done: return "DONE"; // 当前 Buffer 已执行完毕。
+    switch (status) { // 正常轨迹包含运行周期和完成周期。
+    case Status::running: return "RUNNING";
+    case Status::compiled: return "DONE";
     default: return "OTHER"; // 其他状态由测试循环诊断。
     } // 结束状态转换。
 } // 结束计时状态格式化。
@@ -197,7 +195,7 @@ bool print_values(const ACSPL& controller, ACSPL::BufferId id, // 读出变量�
 bool run_trace(ACSPL& controller, ACSPL::BufferId id, std::size_t max_cycles) { // 记录完整的验证流程。
     for (std::size_t tick = 1; tick <= max_cycles && controller.getStatus(id) == Status::running; ++tick)
         trace_rt(controller, id, tick); // 打印每次 RT 实际执行的行号。
-    if (controller.getStatus(id) == Status::done) return true; // 正常结束。
+    if (controller.getStatus(id) == Status::compiled && controller.getFault(id).empty()) return true;
     fail("script did not finish at line " + std::to_string(controller.getSourceLine(id))
          + ": " + controller.getFault(id)); // 报告故障位置或未正常结束。
     return false; // 返回失败，调用方仍可打印变量。
@@ -232,13 +230,12 @@ int Test::lineTiming(const std::string& buffer_file) { // 加载指定的 Buffer
         controller.addBuffer(id, buffer_file); // 一次添加并加载实际计时文件。
         controller.addBuffer(auxiliary, auxiliary_file); // 加载第二个 Buffer。
         controller.compileProject(); // 一次编译整个工程。
-        if (controller.getStatus(auxiliary) != Status::ready) // 确认辅助 Buffer 同样已编译。
+        if (controller.getStatus(auxiliary) != Status::compiled) // 确认辅助 Buffer 同样已编译。
             return fail("auxiliary buffer was not compiled"); // 报告工程编译遗漏。
-        controller.enableBuffer(id); // 只调度需要计时的 Buffer。
         std::vector<CycleSamples> trace; // 脚本增删语句后可自动调整轨迹长度。
         for (std::size_t run = 0; run < warmups + samples; ++run) { // 每轮运行完整脚本。
             simulated_ns = 0; // 让每轮从相同的模拟时间开始。
-            controller.resetBuffer(id); // 在计时前复位 Buffer，不重新编译。
+            controller.clearBufferVariables(id); // 复用编译结果，每轮从相同的变量初值开始。
             controller.startBuffer(id); // 在计时前启动 Buffer。
             for (std::size_t tick = 0; tick < max_ticks; ++tick) { // 按实际控制流调用 RT，直到正常完成或到达上限。
                 simulated_ns += 1000000; // 模拟宿主每 1 ms 调用一次，不让基准测试实际睡眠。
@@ -246,14 +243,16 @@ int Test::lineTiming(const std::string& buffer_file) { // 加载指定的 Buffer
                 const auto result = controller.RT(id); // 计时区间内只调用一次 RT。
                 const auto end = Clock::now(); // 调用返回后立即结束计时。
                 const auto line = controller.getSourceLine(id); // 查询实际执行位置，不使用写死的行号。
-                if (result.status == Status::fault) return fail(controller.getFault(id)); // 输出运行时故障。
+                if (result.status == Status::compiled) {
+                    if (const auto fault = controller.getFault(id); !fault.empty()) return fail(fault);
+                }
                 if (run == 0) trace.push_back({line, result.status, {}}); // 首轮记录实际轨迹。
                 if (tick >= trace.size() || trace[tick].line != line || trace[tick].status != result.status) // 确保各轮样本可比较。
                     return fail("execution trace changed between runs"); // 报告不同轮次的轨迹偏差。
                 if (run >= warmups) // 仅保存正式轮次的单次 RT 耗时。
                     trace[tick].times.push_back(std::chrono::duration<double, std::nano>(end - begin).count()); // 换算为 ns。
-                if (result.status == Status::done) break; // 脚本已运行到 STOP 或文件末尾。
-                if (result.status == Status::waiting && !controller.isTimedWaiting(id)) // TILL 需要模拟外部输入。
+                if (result.status == Status::compiled) break; // 脚本已运行到 STOP。
+                if (controller.isWaiting(id) && !controller.isTimedWaiting(id)) // TILL 需要模拟外部输入。
                     controller.setVariableValue(id, "ready", 1); // 在计时区间外置位示例脚本的 READY。
                 if (tick + 1 == max_ticks) return fail("timing script exceeded 1024 RT cycles"); // 退出跑不完的程序。
             } // 结束本轮脚本。
@@ -276,13 +275,12 @@ int Test::controlFlow() { // 演示控制流、等待和嵌套函数。
     for (int tick = 1; tick <= 64; ++tick) { // 限制运行周期，避免脚本一直循环。
         simulated_ns += 1000000; // 每周期让模拟时钟推进 1 ms。
         trace_rt(controller, id, tick, "hits"); // 打印本周期的行号和执行后的累计值。
-        const auto status = controller.getStatus(id); // 读取周期结束时的状态。
-        if (status == Status::done || status == Status::fault) break; // 到结束或故障即停止。
-        if (status == Status::waiting && !controller.isTimedWaiting(id)) // TILL 等待宿主输入。
+        if (controller.getStatus(id) != Status::running) break;
+        if (controller.isWaiting(id) && !controller.isTimedWaiting(id)) // TILL 等待宿主输入。
             controller.setVariableValue(id, "ready", 1); // 下一周期允许通过 TILL。
     } // 结束调度。
     const auto values_ok = print_values(controller, id, {{"n", 3}, {"hits", 1113}, {"branch", 7}, {"value", 14}}); // 显示结果。
-    return controller.getStatus(id) == Status::done && values_ok ? 0 : 1; // 返回演示结果。
+    return controller.getStatus(id) == Status::compiled && controller.getFault(id).empty() && values_ok ? 0 : 1;
 } // 结束控制流演示。
 
 int Test::mixedNesting() { // 测试 IF、WHILE 和函数混合嵌套的实际行为。
@@ -332,7 +330,8 @@ int Test::blockSingleCycle() { // 对照普通多行和 BLOCK 合并执行的周
     std::cout << "Final values:\n"; // 展示普通多行与合并块的最终结果。
     const auto values_ok = print_values(controller, id,
         {{"normal", 12}, {"grouped", 12}, {"after_block", 13}}); // 两种写法最终得到同样的数值。
-    return controller.getStatus(id) == Status::done && controller.getSourceLine(id) == expected_lines.back()
+    return controller.getStatus(id) == Status::compiled && controller.getFault(id).empty()
+        && controller.getSourceLine(id) == expected_lines.back()
         && trace_ok && values_ok ? 0 : 1; // 检查最后一次 RT 执行 STOP 并结束。
 } // 结束 BLOCK 合并测试。
 
@@ -346,7 +345,6 @@ int Test::compatibility() { // 验证同一份脚本中的多项 ACSPL 行为。
     const auto file = (std::filesystem::path(ACSPL_TEST_SOURCE_DIR) / "tests/compatibility.prg").u8string(); // 定位测试脚本。
     controller.addBuffer(id, file); // 加载包含数组和子程序的 Buffer。
     controller.compileProject(); // 编译脚本并解析前向标签。
-    controller.enableBuffer(id); // 使能 Buffer。
     controller.startBuffer(id); // 从首行启动。
     std::size_t moves = 0, interrupts = 0; // 统计实际宿主输出。
     double expected_elapsed = -1; // 保存执行 TIME 时的预期值。
@@ -360,39 +358,40 @@ int Test::compatibility() { // 验证同一份脚本中的多项 ACSPL 行为。
             if (result.move->axis != 2 || result.move->target != 7 || !result.move->relative || result.move->velocity != 20)
                 return fail("incorrect PTP/r/v request"); // 参数错误时立即报告。
         } // 结束本次请求检查。
-        if (result.status != Status::running) break; // 结束、等待或故障时退出。
+        if (result.status != Status::running) break; // 结束或故障时退出。
     } // 结束正常执行阶段。
-    if (controller.getStatus(id) != Status::done || controller.getVariableValue(id, "result") != 15
+    if (controller.getStatus(id) != Status::compiled || !controller.getFault(id).empty()
+        || controller.getVariableValue(id, "result") != 15
         || controller.getVariableValue(id, "meas.count") != 14 || expected_elapsed <= 0
         || controller.getVariableValue(id, "elapsed") != expected_elapsed || moves != 1 || interrupts != 2)
         return fail("incorrect data, control flow, TIME or notifications: " + controller.getFault(id));
-    controller.resetBuffer(id); // 从头运行数组下标异常场景。
     controller.setVariableValue(id, "mode", 1); // 让二维数组的第一维下标越界。
     controller.startBuffer(id); // 启动异常场景。
     for (std::size_t tick = 0; tick < 8 && controller.getStatus(id) == Status::running; ++tick)
         controller.RT(id); // 有界调度直到越界赋值。
-    if (controller.getStatus(id) != Status::fault || controller.getSourceLine(id) != 19
+    if (controller.getStatus(id) != Status::compiled || controller.getSourceLine(id) != 19
         || controller.getFault(id).find("invalid array index") == std::string::npos)
         return fail("out-of-range array index did not fail at the assignment");
     std::cout << "Arrays, STRUCT fields, CALL/RET/GOTO, TIME, INTERRUPT and PTP/r/v passed\n"; // 打印验证结果。
     return 0; // 所有断言成功。
 } // 结束兼容测试。
 
-int Test::loadTiming() { // 使用 ACSPL 库逐次测量一行 10 条指令的负载。
+int Test::loadTiming() { // 使用 ACSPL 库逐次测量同一行中的十条赋值和 STOP。
     const TestLog log(__func__, {"tests/load.prg"}); // 标记该测试的脚本。
     constexpr unsigned samples = 100000; // 采集十万次独立样本。
     constexpr ACSPL::BufferId id = 0; // 指定负载 Buffer。
     std::vector<std::int64_t> ns(samples); // 预分配采样空间。
     ACSPL controller; // 使用与应用相同的库接口。
     prepare_test_buffer(controller, id, "load.prg"); // 在计时外加载并编译脚本一次。
-    for (unsigned i = 0; i < samples; ++i) { // 每轮复位并测量脚本的一次 RT 调用。
-        controller.resetBuffer(id); // 将变量和执行位置恢复到初始状态。
+    for (unsigned i = 0; i < samples; ++i) { // 每轮重新启动并测量脚本的一次 RT 调用。
+        for (auto name : {"a", "c", "d", "e", "f", "g", "h", "i"}) controller.setVariableValue(id, name, 0);
         controller.setVariableValue(id, "b", i); // 为该次运行设置输入。
         controller.startBuffer(id); // 在计时区间外启动。
         const auto begin = Clock::now(); // 开始计时。
         const auto result = controller.RT(id); // 执行脚本的唯一一行。
         const auto end = Clock::now(); // 停止计时。
-        if (result.status != Status::done || controller.getVariableValue(id, "x") != i) // 核对结果。
+        if (result.status != Status::compiled || !controller.getFault(id).empty()
+            || controller.getVariableValue(id, "x") != i)
             return fail("single-line load produced an incorrect result"); // 报告状态或赋值错误。
         ns[i] = std::chrono::duration_cast<std::chrono::nanoseconds>(end - begin).count(); // 保存耗时。
     } // 采样结束。
@@ -402,8 +401,182 @@ int Test::loadTiming() { // 使用 ACSPL 库逐次测量一行 10 条指令的�
     return 0; // 负载计时通过。
 } // 结束单行负载测试。
 
+namespace {
+int debug_cycles() {
+    constexpr ACSPL::BufferId id = 0;
+    ACSPL controller;
+    const auto rejects = [&](void (ACSPL::*command)(ACSPL::BufferId)) {
+        try {
+            (controller.*command)(id);
+        } catch (const std::logic_error&) {
+            return true;
+        }
+        return false;
+    };
+    const auto idle_cycles = [&](Status expected) {
+        for (unsigned tick = 0; tick < 4; ++tick) {
+            const auto result = controller.RT(id);
+            if (result.status != expected || result.move || result.interrupts) return false;
+        }
+        return true;
+    };
+
+    if (!idle_cycles(Status::not_compiled) || controller.getProgramState(id) != 0x00)
+        return fail("RT before buffer registration");
+    simulated_ns = 0;
+    controller.initialize(128, simulated_clock);
+    const auto path = std::filesystem::path(ACSPL_TEST_SOURCE_DIR) / "tests/debug_cycles.prg";
+    controller.addBuffer(id, path.u8string());
+    controller.pauseBuffer(id);
+    controller.resumeBuffer(id);
+    controller.setBreakpoint(id, 2);
+    if (!idle_cycles(Status::not_compiled) || controller.getProgramState(id) != 0x00
+        || controller.getBreakpoints(id) != std::vector<std::size_t>{2})
+        return fail("RT before compilation");
+    controller.compileBuffer(id);
+    controller.pauseBuffer(id);
+    controller.resumeBuffer(id);
+    if (!idle_cycles(Status::compiled) || controller.getProgramState(id) != 0x01)
+        return fail("RT before start");
+    controller.setVariableValue(id, "count", 99);
+    controller.compileBuffer(id);
+    if (!idle_cycles(Status::compiled) || controller.getVariableValue(id, "count") != 0)
+        return fail("C did not reinitialize local variables when compiling again");
+
+    controller.setBreakpoint(id, 3);
+    controller.stepBuffer(id);
+    if (!idle_cycles(Status::suspended) || controller.getVariableValue(id, "count") != 0)
+        return fail("first XS from Compiled did not suspend before executing the first line");
+    controller.startBuffer(id);
+    const auto normal = controller.RT(id);
+    if (normal.status != Status::running || !normal.move || normal.interrupts != 1)
+        return fail("X without prior XD did not run through the first breakpoint");
+    controller.stopBuffer(id);
+    controller.compileBuffer(id);
+
+    controller.debugBuffer(id);
+    if (controller.getProgramState(id) != 0x03 || !rejects(&ACSPL::startBuffer)
+        || !rejects(&ACSPL::stepBuffer) || !rejects(&ACSPL::compileBuffer))
+        return fail("debug running PST or rejection of X/C was incorrect");
+    if (!idle_cycles(Status::suspended) || controller.getBreakpointPosition(id) != 2
+        || controller.getSourceLine(id) != 0 || controller.getVariableValue(id, "count") != 0)
+        return fail("RT advanced past a breakpoint without a debug command");
+    if (controller.getProgramState(id) != 0x07 || !rejects(&ACSPL::compileBuffer))
+        return fail("suspended PST or rejection of C was incorrect");
+
+    controller.stepBuffer(id);
+    const auto motion = controller.RT(id);
+    if (motion.status != Status::suspended || !motion.move || motion.move->axis != 0
+        || motion.move->target != 1 || motion.interrupts != 1 || controller.getSourceLine(id) != 2
+        || controller.getBreakpointPosition(id) || !idle_cycles(Status::suspended)
+        || controller.getVariableValue(id, "count") != 1)
+        return fail("step at breakpoint did not yield one cycle and pause");
+
+    controller.startBuffer(id);
+    if (!idle_cycles(Status::suspended) || controller.getBreakpointPosition(id) != 3)
+        return fail("continue after stepping did not honor the next breakpoint");
+
+    const auto step_and_check = [&](Status expected, std::size_t line, double count) {
+        controller.stepBuffer(id);
+        const auto result = controller.RT(id);
+        return result.status == expected && !result.move && !result.interrupts
+            && controller.getSourceLine(id) == line && controller.getVariableValue(id, "count") == count;
+    };
+    if (!step_and_check(Status::suspended, 3, 2) || !controller.isWaiting(id))
+        return fail("step did not stop at TILL inside BLOCK");
+    controller.setVariableValue(id, "ready", 1);
+    if (!idle_cycles(Status::suspended) || controller.isTimedWaiting(id)) return fail("suspended TILL advanced");
+    if (!step_and_check(Status::suspended, 3, 2) || !controller.isTimedWaiting(id))
+        return fail("step did not resume at TILL and reach WAIT");
+    simulated_ns = 2000000;
+    if (!idle_cycles(Status::suspended) || controller.getVariableValue(id, "count") != 2)
+        return fail("suspended WAIT advanced when its timer elapsed");
+    if (!step_and_check(Status::suspended, 3, 3) || controller.isWaiting(id))
+        return fail("step did not complete the waiting BLOCK exactly once");
+
+    if (!step_and_check(Status::suspended, 9, 13) || !idle_cycles(Status::suspended)
+        || !step_and_check(Status::compiled, 10, 13) || !idle_cycles(Status::compiled))
+        return fail("stepping did not preserve execution position or completion");
+
+    controller.startBuffer(id);
+    if (!idle_cycles(Status::suspended) || controller.getBreakpointPosition(id) != 2
+        || controller.getVariableValue(id, "count") != 13)
+        return fail("X did not preserve the XD mode and variables after STOP");
+    controller.startBuffer(id);
+    const auto restarted = controller.RT(id);
+    if (restarted.status != Status::running || !restarted.move || restarted.interrupts != 1
+        || controller.getProgramState(id) != 0x03 || controller.getSourceLine(id) != 2
+        || controller.getVariableValue(id, "ready") != 1)
+        return fail("X did not resume from the first breakpoint and retain variables");
+    if (!idle_cycles(Status::suspended) || controller.getBreakpointPosition(id) != 3)
+        return fail("X after a breakpoint did not suspend at the adjacent breakpoint");
+    controller.startBuffer(id);
+    if (controller.RT(id).status != Status::running || !controller.isTimedWaiting(id))
+        return fail("X did not run until WAIT after resuming a breakpoint");
+    controller.pauseBuffer(id);
+    if (!idle_cycles(Status::suspended)) return fail("RT advanced while paused");
+    controller.resumeBuffer(id);
+    const auto waiting = controller.RT(id);
+    if (waiting.status != Status::running || waiting.move || waiting.interrupts
+        || !controller.isTimedWaiting(id) || controller.getSourceLine(id) != 3)
+        return fail("RESUME reissued outputs or did not preserve the run mode");
+    controller.stopBuffer(id);
+    if (!idle_cycles(Status::compiled) || controller.getProgramState(id) != 0x01 || controller.isWaiting(id)
+        || controller.getVariableValue(id, "count") != 2)
+        return fail("S did not return to Compiled with variables retained and WAIT cancelled");
+
+    controller.resetBuffer(id);
+    if (!idle_cycles(Status::not_compiled) || controller.getProgramState(id) != 0x00)
+        return fail("SR did not return to Not Compiled");
+    controller.startBuffer(id);
+    if (!idle_cycles(Status::suspended) || controller.getBreakpointPosition(id) != 2
+        || controller.getVariableValue(id, "ready") != 0)
+        return fail("X did not auto-compile with initial values and the retained XD mode");
+    controller.startBuffer(id);
+    controller.disableBuffer(id);
+    if (controller.isBufferEnabled(id) || !idle_cycles(Status::suspended) || !rejects(&ACSPL::resumeBuffer))
+        return fail("disabled buffer advanced while suspended");
+    controller.enableBuffer(id);
+    if (!controller.isBufferEnabled(id) || !idle_cycles(Status::suspended))
+        return fail("host permission resumed a suspended buffer without a command");
+    controller.stopBuffer(id);
+    if (!idle_cycles(Status::compiled)) return fail("S did not stop a suspended buffer");
+
+    controller.initialize();
+    if (!idle_cycles(Status::not_compiled)) return fail("RT after clearing all buffers");
+    controller.addBuffer(id, path.u8string());
+    controller.stepBuffer(id);
+    if (!idle_cycles(Status::suspended) || controller.getProgramState(id) != 0x07
+        || controller.getVariableValue(id, "count") != 0)
+        return fail("first XS from Not Compiled did not compile and suspend before the first line");
+    controller.stepBuffer(id);
+    const auto first = controller.RT(id);
+    if (first.status != Status::suspended || !first.move || first.interrupts != 1
+        || controller.getVariableValue(id, "count") != 1)
+        return fail("second XS did not execute the first line and suspend");
+    return 0;
+}
+
+int missing_stop() {
+    constexpr ACSPL::BufferId id = 0;
+    ACSPL controller;
+    prepare_test_buffer(controller, id, "missing_stop.prg");
+    controller.startBuffer(id);
+    for (unsigned tick = 0; tick < 2 && controller.getStatus(id) == Status::running; ++tick)
+        controller.RT(id);
+    if (controller.getStatus(id) != Status::compiled || controller.getFault(id).find("3114") == std::string::npos
+        || controller.getVariableValue(id, "count") != 1)
+        return fail("falling through the last program line did not report ACSPL+ error 3114");
+    const auto idle = controller.RT(id);
+    if (idle.status != Status::compiled || idle.move || idle.interrupts)
+        return fail("RT re-executed a buffer after falling past the last line");
+    return 0;
+}
+} // namespace
+
 int Test::runtimeRegression() { // 通过 ACSPL 库验证等待恢复、分支和数值故障锁存。
-    const TestLog log(__func__, {"tests/runtime.prg"}); // 标记该测试的脚本。
+    const TestLog log(__func__, {"tests/runtime.prg", "tests/debug_cycles.prg", "tests/missing_stop.prg"});
+    if (debug_cycles() || missing_stop()) return 1;
     constexpr ACSPL::BufferId id = 0; // 固定被测 Buffer。
     ACSPL controller; // 创建库实例。
     prepare_test_buffer(controller, id, "runtime.prg"); // 运行时编译回归脚本。
@@ -417,34 +590,40 @@ int Test::runtimeRegression() { // 通过 ACSPL 库验证等待恢复、分支�
     }; // 结束周期辅助函数。
     controller.startBuffer(id); // 开始等待与恢复测试。
     for (unsigned tick = 0; tick < 2; ++tick) { // 两次调用均应停在 TILL。
-        if (controller.RT(id).status != Status::waiting || controller.getVariableValue(id, "x") != 1)
+        if (controller.RT(id).status != Status::running || !controller.isWaiting(id)
+            || controller.getVariableValue(id, "x") != 1)
             return fail("BLOCK repeated the assignment before TILL or did not wait"); // 确认等待前的赋值只执行一次。
     } // 结束等待检查。
     controller.setVariableValue(id, "ready", 1); // 允许 BLOCK 继续。
     const auto resumed = controller.RT(id); // 运行 TILL 后面的语句。
     if (resumed.status != Status::running || !resumed.move || resumed.move->axis != 1 || resumed.move->target != -10)
         return fail("incorrect motion after TILL"); // 检查请求及其参数。
-    if (run_until_terminal() != Status::done || controller.getVariableValue(id, "y") != 10)
+    if (run_until_terminal() != Status::compiled || !controller.getFault(id).empty()
+        || controller.getVariableValue(id, "y") != 10)
         return fail("normal branch produced an incorrect result"); // 核对正常控制流的最终值。
     const auto done = controller.RT(id); // 在结束后再调度一次。
-    if (done.status != Status::done || done.move) return fail("finished buffer reissued a motion"); // 检查结束状态。
+    if (done.status != Status::compiled || done.move || done.interrupts)
+        return fail("finished buffer reissued outputs");
 
-    controller.resetBuffer(id); // 开始除零故障场景。
+    controller.setVariableValue(id, "x", 0); // 恢复除零测试的循环起始值。
     controller.setVariableValue(id, "ready", 2); // 选择进入除零分支。
     controller.startBuffer(id); // 从起点启动故障场景。
     if (!controller.RT(id).move) return fail("expected the initial PTP in the fault scenario"); // 第一轮 BLOCK 仍会生成运动。
-    if (run_until_terminal() != Status::fault || controller.getSourceLine(id) != 18
+    if (run_until_terminal() != Status::compiled || controller.getSourceLine(id) != 18
         || controller.getVariableValue(id, "y") != 10
         || controller.getFault(id).find("division by zero") == std::string::npos)
         return fail("division-by-zero fault did not preserve Y or identify the failing line"); // 检查故障行和旧值。
-    if (controller.RT(id).status != Status::fault) return fail("numeric fault was not latched"); // 确认故障锁存。
+    const auto faulted = controller.RT(id);
+    if (faulted.status != Status::compiled || faulted.move || faulted.interrupts
+        || controller.getFault(id).find("division by zero") == std::string::npos)
+        return fail("numeric fault was not latched or reissued outputs");
 
-    controller.resetBuffer(id); // 复位清除故障，进入 ELSE 场景。
     controller.setVariableValue(id, "ready", 1); // 立即通过 TILL。
     controller.setVariableValue(id, "x", 4); // 使 WHILE 和 IF 条件均为假。
     controller.startBuffer(id); // 执行 ELSE 测试。
     if (!controller.RT(id).move) return fail("expected the initial PTP in the ELSE scenario"); // 消费起始运动请求。
-    if (run_until_terminal() != Status::done || controller.getVariableValue(id, "y") != 999)
+    if (run_until_terminal() != Status::compiled || !controller.getFault(id).empty()
+        || controller.getVariableValue(id, "y") != 999)
         return fail("ELSE branch produced an incorrect result"); // 验证 ELSE 写入的值。
     std::cout << "Runtime library regression passed\n"; // 输出回归结果。
     return 0; // 所有检查通过。

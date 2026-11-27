@@ -23,16 +23,12 @@ public:
     using BufferId = unsigned;
     /// 可选的单调纳秒时钟。默认使用主机单调时钟，用于 WAIT。
     using Clock = std::uint64_t (*)();
-    /// Buffer 的生命周期及运行状态。
-    enum class Status {
-        loaded,     ///< 已加载源码，尚未编译。
-        ready,      ///< 已编译或已复位，等待启动。
-        running,    ///< 已启动，可运行下一个周期。
-        waiting,    ///< 等待 TILL 条件或 WAIT 延时。
-        paused,     ///< 因去使能暂停，执行位置保留。
-        breakpoint, ///< 在源码行执行前命中断点。
-        done,       ///< 执行完成，再次启动前须复位。
-        fault       ///< 执行故障，可用 getFault 查询原因。
+    /// ACSPL+ Buffer 状态，数值对应 PST 的 #COMPILED、#RUN 和 #SUSPEND 位。
+    enum class Status : std::uint8_t {
+        not_compiled = 0x00, ///< 尚未编译。
+        compiled = 0x01,     ///< 已编译，当前未执行。
+        running = 0x03,      ///< 正在执行，包括 TILL 或 WAIT 等待期间。
+        suspended = 0x07    ///< 暂停、命中断点或完成单步，执行位置保留。
     };
     /// 脚本生成的一次点到点运动请求，由宿主处理。
     struct Move {
@@ -59,25 +55,38 @@ public:
 
     /// 清空全部 Buffer，并设置后续编译中单行或整个 BLOCK 的词法单元上限。
     void initialize(std::size_t max_line_tokens = 128, Clock clock = nullptr);
-    /// 通过 UTF-8 路径读取文件快照并新增去使能的 Buffer。编号不得重复，读取失败时不添加。
+    /// 通过 UTF-8 路径读取文件快照并新增未编译的 Buffer。编号不得重复，读取失败时不添加。
     void addBuffer(BufferId id, const std::string& path);
+    /// 编译指定 Buffer（#C）。
+    void compileBuffer(BufferId id);
     /// 停止各 Buffer 后调用，统一检查并编译全部已添加的 Buffer。
     /// 全部成功后才替换编译结果并复位各 Buffer。失败时抛出异常并保留原有状态。
     void compileProject();
 
-    /// 使能指定 Buffer，随后可调用 startBuffer。
+    /// 打开宿主的执行许可。新增 Buffer 默认允许执行。
     void enableBuffer(BufferId id);
-    /// 去使能并保留执行位置。重新使能后通过 startBuffer 恢复。
+    /// 关闭宿主的执行许可，同时挂起正在运行的 Buffer。
     void disableBuffer(BufferId id);
     /// 查询 Buffer 是否使能。
     bool isBufferEnabled(BufferId id) const;
 
-    /// 启动已编译且使能的 Buffer，或继续已暂停的 Buffer。
+    /// 运行 Buffer（#X）。按需编译，挂起时从当前位置恢复，沿用该 Buffer 的调试设置。
     void startBuffer(BufferId id);
+    /// 调试运行（#XD）。按需编译，为该 Buffer 启用断点。
+    void debugBuffer(BufferId id);
+    /// 单步（#XS）。停止时定位首行并挂起，挂起时请求下一次 RT 执行一步。
+    void stepBuffer(BufferId id);
+    /// 挂起正在运行的 Buffer（#P）。
+    void pauseBuffer(BufferId id);
+    /// 按挂起前的执行方式恢复 Buffer（RESUME）。
+    void resumeBuffer(BufferId id);
+    /// 停止执行（#S），保留编译结果和变量。
+    void stopBuffer(BufferId id);
     /// 执行一个调度周期。分号组合和 BLOCK 共享一个周期，TILL 可暂停并在下一周期继续。
+    /// 未注册的编号返回 not_compiled。未调度执行的 Buffer 返回当前状态和空输出。
     TickResult RT(BufferId id);
 
-    /// 设置执行前断点。源码行号从 1 开始，BLOCK 断点设在块首行。
+    /// 标记源码行上的断点。行号从 1 开始，在执行单元首行命中。
     void setBreakpoint(BufferId id, std::size_t source_line);
     /// 清除指定源码行上的断点。
     void clearBreakpoint(BufferId id, std::size_t source_line);
@@ -87,6 +96,10 @@ public:
     std::optional<std::size_t> getBreakpointPosition(BufferId id) const;
     /// 查询当前执行状态。
     Status getStatus(BufferId id) const;
+    /// 查询 Buffer 的 PST 位掩码。
+    std::uint32_t getProgramState(BufferId id) const;
+    /// 查询执行位置是否处于 TILL 或 WAIT。
+    bool isWaiting(BufferId id) const;
     /// 查询是否正在等待 WAIT 的时间到期。
     bool isTimedWaiting(BufferId id) const;
     /// 返回最近执行的源码行号，尚未执行时返回 0。
@@ -98,7 +111,9 @@ public:
     double getVariableValue(BufferId id, std::string_view name) const;
     /// 写入已声明变量。INT 值先向零截断，再检查 32 位有符号范围。
     void setVariableValue(BufferId id, std::string_view name, double value);
-    /// 停止并清零运行状态及变量，保留已编译程序、断点和使能状态。
+    /// 将已编译且已停止的 Buffer 的局部变量（含数组）清零。
+    void clearBufferVariables(BufferId id);
+    /// 停止并取消编译（#SR），丢弃局部变量并保留源码。
     void resetBuffer(BufferId id);
 
 private:

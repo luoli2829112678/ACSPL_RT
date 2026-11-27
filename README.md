@@ -10,21 +10,35 @@
 |---|---|
 | 初始化并清空全部 Buffer | `initialize(max_line_tokens = 128, clock = nullptr)` |
 | 添加 Buffer 并读取文件 | `addBuffer(id, path)`，路径为 UTF-8 编码的 `std::string` |
-| 编译整个工程 | `compileProject()` |
-| 使能、去使能、查询 | `enableBuffer(id)`、`disableBuffer(id)`、`isBufferEnabled(id)` |
-| 启动或从断点继续 | `startBuffer(id)` |
-| 执行一个周期 | `RT(id)`，返回状态和可选 PTP 请求 |
-| 设置、清除、列出断点 | `setBreakpoint(id, line)`、`clearBreakpoint(id, line)`、`getBreakpoints(id)` |
-| 查询当前命中的断点 | `getBreakpointPosition(id)`，返回可选的源码行号 |
-| 查询状态、最近执行行和故障 | `getStatus(id)`、`getSourceLine(id)`、`getFault(id)` |
+| 编译 | `compileBuffer(id)` 对应 `#C`，`compileProject()` 批量编译 |
+| 启动或恢复运行 | `startBuffer(id)` 对应 `#X`，沿用 Buffer 的调试设置 |
+| 启动或恢复调试运行 | `debugBuffer(id)` 对应 `#XD`，命中断点时挂起 |
+| 挂起或恢复当前执行 | `pauseBuffer(id)` 对应 `#P`，`resumeBuffer(id)` 对应 `RESUME` |
+| 执行一个周期 | `RT(id)`，返回状态、可选 PTP 请求和中断次数 |
+| 单步 | `stepBuffer(id)` 对应 `#XS`。停止时定位首行，挂起时请求下一周期执行 |
+| 设置和查询断点 | `setBreakpoint(id, line)`、`clearBreakpoint(id, line)`、`getBreakpoints(id)`、`getBreakpointPosition(id)` |
+| 查询状态、PST 和最近执行行 | `getStatus(id)`、`getProgramState(id)`、`getSourceLine(id)` |
+| 查询等待和运行故障 | `isWaiting(id)`、`isTimedWaiting(id)`、`getFault(id)` |
 | 读写变量 | `getVariableValue(id, name)`、`setVariableValue(id, name, value)` |
-| 复位单个 Buffer | `resetBuffer(id)` |
+| 清零已停止的 Buffer 的局部变量 | `clearBufferVariables(id)` |
+| 停止或停止并取消编译 | `stopBuffer(id)` 对应 `#S`，`resetBuffer(id)` 对应 `#SR` |
 
-各 Buffer 有独立的变量、程序位置和断点。新建后处于去使能状态。宿主通过 `RT` 调度，每次最多执行一个执行单元，即一个普通源码行或一个 `BLOCK...END` 块。断点在执行单元开始前暂停，命中后再次调用 `startBuffer` 即可继续。去使能保留执行位置，重新使能后调用 `startBuffer` 恢复。复位将变量清零并回到起点，保留已编译程序、断点和使能状态。
+| Buffer 状态 | `getStatus(id)` | PST 状态位 |
+|---|---|---|
+| 未编译 | `Status::not_compiled` | `0x00` |
+| 已编译，未执行 | `Status::compiled` | `0x01` (`#COMPILED`) |
+| 运行中 | `Status::running` | `0x03` (`#COMPILED`、`#RUN`) |
+| 挂起 | `Status::suspended` | `0x07` (`#COMPILED`、`#RUN`、`#SUSPEND`) |
 
-`addBuffer` 读取文件快照，读取成功后才注册编号。添加完项目所需的文件后，调用一次 `compileProject` 编译全部 Buffer。只有全部编译成功才统一替换编译结果并重置执行状态。失败时诊断包含 Buffer 编号、文件路径和可用的源码行号。接口使用同步调用，由宿主串行调度。程序运行故障通过 `Status::fault` 和 `getFault` 报告。
+`getProgramState(id)` 返回 PST 位掩码。挂起时 `#RUN` 和 `#SUSPEND` 同时置位，`RT` 以 `suspended` 为准停止推进。状态转换依据 ACSPL+ 参考手册的 PST 表和 Buffer 状态图，并用 SPiiPlus 3.14 模拟器验证。[ACSPL+ 命令与变量参考手册 v3.12，§3.10.9、§6.3.5–6](https://manuals.plus/m/01de08c4e50e4f7ca7a7ae0c4385271574e853f990d9c38abe1beffc28bcf73d)
 
-`Test::classDemo()` 演示两个 Buffer 的独立状态、等待输入、去使能、断点、变量查询及复位。
+宿主串行调用接口，每个周期都可调用 `RT(id)`。未注册的编号按未编译处理。未编译、已编译和挂起状态下，`RT` 保持执行位置，返回空运动请求和零次中断。运行中的 `TILL` 和 `WAIT` 保持 `running`，条件满足或计时到期时继续。未启动的 Buffer 第一次单步会按需编译、定位首行并挂起。之后每次单步执行一个周期，执行后再次挂起。如果当前行跨周期等待，可通过后续单步继续推进该行。
+
+`STOP`、`stopBuffer` 和运行故障都使 Buffer 回到 `compiled`，并保留局部变量。运行错误通过 `getFault(id)` 查询。再次启动已编译的 Buffer 会从首个执行单元开始。`resetBuffer` 保留源码并释放编译结果及局部变量。`startBuffer`、`debugBuffer` 和 `stepBuffer` 可按需编译。
+
+按 SPiiPlus 3.14 模拟器的行为，Buffer 首次通过 `#X` 运行时忽略已设置的断点。执行 `#XD` 后，该 Buffer 的断点保持启用，后续 `#X` 也会在断点处挂起。`#S` 和 `#SR` 保留此设置。
+
+`enableBuffer`、`disableBuffer` 和 `isBufferEnabled` 控制本项目的宿主执行许可。新增 Buffer 默认允许执行。关闭许可会挂起正在运行的 Buffer，重新允许后可显式恢复。`Test::classDemo()` 演示两个 Buffer 的独立状态、等待输入、断点单步及复位。
 
 ## Demo 和测试入口
 
@@ -79,7 +93,7 @@ continue
 quit
 ```
 
-断点在执行该源码行之前暂停。第 7 行单步会输出 `PTP axis=0 target=14`。调试器也支持 `list`、`delete LINE` 和 `help`。单步按周期执行，同一行的 `TILL` 仍可暂停并从该命令恢复。C++ 总线 Demo 在第 0、1 周期模拟等待，从第 2 周期给出就绪输入，运行至 `DONE`。
+断点在执行该源码行之前暂停。第 7 行单步会输出 `PTP axis=0 target=14`。调试器也支持 `list`、`delete LINE` 和 `help`。单步按周期执行，同一行的 `TILL` 仍可暂停并从该命令恢复。C++ 总线 Demo 在第 0、1 周期模拟等待，从第 2 周期给出就绪输入，执行到 `STOP` 后回到 `compiled`。
 
 交叉编译分两步。在开发机运行 `acspl compile your.prg generated`，再用目标 C++17 工具链编译生成的 `acspl.cpp`，并把生成目录加入头文件路径。C 和 C++ 总线模块均可包含 `acspl.h`。为了与主机执行器保持一致，请保留 IEEE 浮点语义和逐步舍入，例如 GCC 或 Clang 使用 `-O2 -fno-fast-math -ffp-contract=off`。程序变更后重新生成、编译并链接。当前每个生成库包含一个静态程序，可为同一程序建立多个独立上下文。
 
@@ -98,7 +112,7 @@ ACSPL_Status status = ACSPL_RT(&ctx);
 
 变量名映射到生成头文件中的数字槽位。上述变量来自 demo.prg。输入和输出的映射由宿主指定。每个上下文由一个线程独占，其他线程通过宿主的周期快照交换数据。ACSPL_Init 清零变量和状态，可在停用时重启。变量池初值为零。宿主写 INT 槽时应提供有符号 32 位范围内的整数。
 
-调用一次最多运行一个执行单元，即一个普通源码行或一个 `BLOCK...END` 块。单元内的命令按顺序执行，共享当前变量值。IF 条件、执行到的 ELSE 或结构 END 各占一次调用，WHILE 的 END 将下次位置设为条件行。空行、注释、声明不占周期。TILL 条件为假时返回 WAITING，下次从该条件恢复。WAIT 对毫秒表达式求值一次，之后每次调用检查是否到期，RT 中不会睡眠。可传入宿主单调纳秒时钟，默认使用系统单调时钟。末行完成或 STOP 返回 DONE。DONE 和 FAULT 保持到重新初始化。source_line 从 1 起算，正常执行时是执行单元的首行，发生数值故障时是出错命令的实际源码行。
+调用一次最多运行一个执行单元，即一个普通源码行或一个 `BLOCK...END` 块。单元内的命令按顺序执行，共享当前变量值。IF 条件、执行到的 ELSE 或结构 END 各占一次调用，WHILE 的 END 将下次位置设为条件行。空行、注释、声明不占周期。TILL 条件为假时返回 `ACSPL_WAITING`，下次从该条件恢复。WAIT 对毫秒表达式求值一次，之后每次调用检查是否到期，RT 中不会睡眠。可传入宿主单调纳秒时钟，默认使用系统单调时钟。生成接口的周期结果中，`STOP` 返回 `ACSPL_DONE`，执行到末尾且未执行 `STOP` 返回 `ACSPL_FAULT` 并记录错误 3114。`ACSPL_DONE` 和 `ACSPL_FAULT` 保持到重新初始化。`source_line` 从 1 起算，正常执行时是执行单元的首行，发生数值故障时是出错命令的实际源码行。
 
 PTP 生成本周期的一次运动请求（axis 和 target）。每个执行单元最多一个 PTP。宿主在该次调用返回后消费 move_count 和 move，随后由宿主轨迹模块决定是否接纳请求。它没有内置轴使能、轨迹规划、反馈闭环和 EtherCAT 主站。等待运动结束可让宿主提供完成标志供 TILL 读取。`Test::busDemo()` 演示接口与输入输出，只打印模拟请求。
 
@@ -110,7 +124,7 @@ clock_ns 应由宿主提供，使用实时线程可调用的单调纳秒时钟�
 
 `Test::lineTiming(buffer_file)` 根据执行过程中实际访问的源码行输出耗时。入口在 `tests/main.cpp` 中默认载入 `tests/timing.prg`，也可以执行 `acspl bench PATH` 指定文件。可增删语句，计时工具按实际控制流运行到结束。示例中的长行压测允许最多 4096 个词法单元。模拟周期为 1 ms，最多运行 1024 个周期。遇到 TILL，计时 Demo 会模拟宿主置位脚本的 READY 输入。
 
-测试通过 `addBuffer(id, path)` 加载两个 Buffer 文件，通过 `compileProject` 统一编译并检查两者。先完整运行计时 Buffer 20 轮预热，再运行 1000 轮采样。每轮复位并启动计时 Buffer，从第一条语句顺序执行到 STOP。每次 `ACSPL::RT` 独立计时，文件读取、编译、复位、宿主输入和状态检查在计时区间外。按实际周期和源码行输出单次调用的平均值、p50、p99 和最大值，单位为 ns。极短调用可能低于系统时钟的采样分辨率。`Test::loadTiming()` 使用同一个库接口测量一行 10 条语句。`make demo` 和 `make bench` 均运行当前选择的入口。整周期抖动需在实际总线回调两端另行测量。
+测试通过 `addBuffer(id, path)` 加载两个 Buffer 文件，通过 `compileProject` 统一编译并检查两者。先完整运行计时 Buffer 20 轮预热，再运行 1000 轮采样。各轮复用编译结果，清零局部变量后从第一条语句执行到 STOP。每次 `ACSPL::RT` 独立计时，文件读取、编译、变量初始化、宿主输入和状态检查在计时区间外。采样完成后按实际周期和源码行输出单次调用的平均值、p50、p99 和最大值，单位为 ns。极短调用可能低于系统时钟的采样分辨率。`Test::loadTiming()` 使用同一个库接口测量一行 10 条语句。`make demo` 和 `make bench` 均运行当前选择的入口。整周期抖动需在实际总线回调两端另行测量。
 
 ## 语法范围
 

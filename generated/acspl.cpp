@@ -18,14 +18,18 @@ void ACSPL_Init(ACSPL_Context *c, ACSPL_Clock clock_ns, uint64_t budget_ns) {
         c->status = ACSPL_FAULT;
     }
 }
-static ACSPL_Status finish(ACSPL_Context *c) {
+[[maybe_unused]] static ACSPL_Status finish(ACSPL_Context *c) {
     c->command = 0;
     return ACSPL_DONE;
 }
 static ACSPL_Status advance(ACSPL_Context *c, uint32_t next) {
     c->pc = next;
     c->command = 0;
-    return next == 6u ? finish(c) : ACSPL_RUNNING;
+    if (next == 6u) {
+        c->error = ACSPL_MISSING_STOP;
+        return ACSPL_FAULT;
+    }
+    return ACSPL_RUNNING;
 }
 [[maybe_unused]] static ACSPL_Status numeric_fault(ACSPL_Context *c, uint32_t line) {
     c->source_line = line;

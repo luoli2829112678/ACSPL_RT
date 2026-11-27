@@ -22,7 +22,8 @@ typedef enum {
     ACSPL_NUMERIC,  /* 除零、非有限值或 INT 越界。 */
     ACSPL_OVERRUN,  /* 超出配置的周期预算。 */
     ACSPL_BAD_STATE, /* 上下文状态或计时配置无效。 */
-    ACSPL_CALL_STACK /* CALL 栈溢出或 RET 没有对应的 CALL。 */
+    ACSPL_CALL_STACK, /* CALL 栈溢出或 RET 没有对应的 CALL。 */
+    ACSPL_MISSING_STOP = 3114 /* 执行到程序末尾而没有 STOP。 */
 } ACSPL_Error;
 /* 宿主可选提供的单调纳秒时钟，须能在实时线程中调用。 */
 typedef uint64_t (*ACSPL_Clock)(void);

@@ -1,6 +1,5 @@
 #include "engine.hpp"
 
-#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <limits>
@@ -37,16 +36,21 @@ Machine::Machine(const Program& compiled, Clock clock, std::optional<std::uint64
     stack_.reserve(capacity);
 }
 
-void Machine::reset() {
-    std::fill(variables.begin(), variables.end(), 0.0);
+void Machine::restart() noexcept {
     pc = command = source_line = axis = 0;
-    target = 0;
     status = Status::running;
     has_move = false;
+    target = 0;
+    relative = false;
+    has_velocity = false;
+    velocity = 0;
     interrupts = 0;
     fault.clear();
-    wait_duration_ns_ = 0;
+    stack_.clear();
     call_depth_ = 0;
+    time_sampled_ = false;
+    time_ms_ = 0;
+    wait_start_ns_ = wait_duration_ns_ = 0;
 }
 
 void Machine::set(std::string_view name, double value) {
@@ -140,6 +144,20 @@ bool Machine::delay(const std::vector<Operand>& expr) {
     return true;
 }
 
+Status Machine::advance(std::size_t next, std::size_t next_command) {
+    pc = next;
+    command = next_command;
+    if (pc == program.lines.size()) return fail("program finished without a STOP command (3114)");
+    return status = Status::running;
+}
+
+Status Machine::fail(std::string_view message) {
+    fault = message;
+    has_move = false;
+    interrupts = 0;
+    return status = Status::fault;
+}
+
 Status Machine::step() {
     has_move = false;
     interrupts = 0;
@@ -169,22 +187,17 @@ Status Machine::step() {
                 if (evaluate(instruction.expr) == 0) next = arg;
                 break;
             case Kind::jump:
-                pc = arg;
-                command = 0;
-                return status = pc == program.lines.size() ? Status::done : Status::running;
+                return advance(arg);
             case Kind::call:
                 if (call_depth_ == return_stack_.size()) throw std::runtime_error("CALL stack overflow");
                 return_stack_[call_depth_++] = command + 1 == line.commands.size()
                     ? ReturnPoint{next, 0} : ReturnPoint{pc, command + 1};
-                pc = arg;
-                command = 0;
-                return status = Status::running;
-            case Kind::ret:
+                return advance(arg);
+            case Kind::ret: {
                 if (!call_depth_) throw std::runtime_error("RET without CALL");
-                --call_depth_;
-                pc = return_stack_[call_depth_].pc;
-                command = return_stack_[call_depth_].command;
-                return status = pc == program.lines.size() ? Status::done : Status::running;
+                const auto point = return_stack_[--call_depth_];
+                return advance(point.pc, point.command);
+            }
             case Kind::wait:
                 if (evaluate(instruction.expr) == 0) return status = Status::waiting;
                 break;
@@ -203,21 +216,18 @@ Status Machine::step() {
                 has_move = true;
                 break;
             case Kind::interrupt: ++interrupts; break;
-            case Kind::stop: next = program.lines.size(); break;
+            case Kind::stop:
+                pc = program.lines.size();
+                command = 0;
+                return status = Status::done;
             case Kind::nop: break;
             }
-            if (instruction.kind == Kind::stop) break;
         }
     } catch (const std::runtime_error& error) {
         source_line = line.commands[command].source_line;
-        fault = error.what();
-        has_move = false;
-        interrupts = 0;
-        return status = Status::fault;
+        return fail(error.what());
     }
-    pc = next;
-    command = 0;
-    return status = pc == program.lines.size() ? Status::done : Status::running;
+    return advance(next);
 }
 
 } // namespace acspl

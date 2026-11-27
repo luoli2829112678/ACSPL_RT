@@ -72,7 +72,7 @@ public:
     using Clock = std::uint64_t (*)();
     explicit Machine(const Program& program, Clock clock = nullptr,
                      std::optional<std::uint64_t> epoch = std::nullopt);
-    void reset();
+    void restart() noexcept;
     Status step();
     std::uint64_t remaining_delay_ns() const;
     bool timed_waiting() const { return wait_duration_ns_ != 0; }
@@ -95,6 +95,8 @@ public:
     std::string fault;
 
 private:
+    Status advance(std::size_t next, std::size_t next_command = 0);
+    Status fail(std::string_view message);
     bool delay(const std::vector<Operand>& expr);
     double evaluate(const std::vector<Operand>& expr);
     std::vector<double> stack_;
