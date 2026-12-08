@@ -23,6 +23,9 @@ typedef enum {
     ACSPL_OVERRUN,  /* 超出配置的周期预算。 */
     ACSPL_BAD_STATE, /* 上下文状态或计时配置无效。 */
     ACSPL_CALL_STACK, /* CALL 栈溢出或 RET 没有对应的 CALL。 */
+    ACSPL_DIRECT_AUTOROUTINE = 1117, /* 正常执行流到达 ON。 */
+    ACSPL_FAST_NO_RETURN = 1208, /* FASTCALL 没有执行 RET。 */
+    ACSPL_FAST_DIRECT_ENTRY = 1209, /* 正常执行流到达 FASTCALL 定义。 */
     ACSPL_MISSING_STOP = 3114 /* 执行到程序末尾而没有 STOP。 */
 } ACSPL_Error;
 /* 宿主可选提供的单调纳秒时钟，须能在实时线程中调用。 */
@@ -40,6 +43,7 @@ typedef struct {
     uint32_t move_count; /* 本次调用生成的请求数，为 0 或 1。 */
     uint32_t interrupt_count; /* 本次调用生成的 INTERRUPT 次数。 */
     double vars[5]; /* 变量槽位，使用生成的 ACSPL_VAR_* 常量索引。 */
+
     uint32_t pc;          /* 执行单元索引，由运行时维护。 */
     uint32_t command;     /* 单元内恢复位置，由运行时维护。 */
     uint32_t source_line; /* 最近运行的单元首行，数值故障时为出错语句行。 */
@@ -49,8 +53,8 @@ typedef struct {
     uint64_t budget_ns;   /* 周期预算，0 表示不检查预算。 */
     uint64_t last_ns;     /* 最近一次实际执行的耗时。 */
     uint64_t peak_ns;     /* 初始化以来的最大耗时。 */
-    uint64_t wait_start_ns;    /* WAIT 开始时间。 */
-    uint64_t wait_duration_ns; /* WAIT 延时，0 表示没有计时中的 WAIT。 */
+    uint64_t wait_start_ns;    /* WAIT 或 TILL 超时计时的开始时间。 */
+    uint64_t wait_duration_ns; /* 等待时长，0 表示没有进行中的计时。 */
     uint64_t epoch_ns; /* TIME 的时钟原点。 */
     double time_ms; /* 本周期缓存的 TIME 值。 */
     uint32_t time_sampled; /* 本周期是否已经读取 TIME。 */

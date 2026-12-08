@@ -3,4 +3,7 @@
 namespace acspl {
 inline constexpr auto native_header = R"ACSPL(@ACSPL_HEADER@)ACSPL";
 inline constexpr auto native_source = R"ACSPL(@ACSPL_SOURCE@)ACSPL";
+inline constexpr auto native_matrix_kernel = R"ACSPL(@ACSPL_MATRIX_KERNEL@)ACSPL";
+inline constexpr auto native_display_kernel = R"ACSPL(@ACSPL_DISPLAY_KERNEL@)ACSPL";
+inline constexpr auto array_kernel = R"ACSPL(@ACSPL_ARRAY_KERNEL@)ACSPL";
 }

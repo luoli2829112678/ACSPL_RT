@@ -15,7 +15,7 @@
 namespace {
 using namespace acspl;
 
-std::size_t positive(std::string_view text) {
+std::size_t STEE_Positive(std::string_view text) {
     std::size_t value = 0;
     const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
     if (result.ec != std::errc{} || result.ptr != text.data() + text.size() || !value)
@@ -23,7 +23,7 @@ std::size_t positive(std::string_view text) {
     return value;
 }
 
-const char* status_name(Status status) {
+const char* STEE_StatusName(Status status) {
     switch (status) {
     case Status::running: return "RUNNING";
     case Status::waiting: return "WAITING";
@@ -33,9 +33,9 @@ const char* status_name(Status status) {
     return "UNKNOWN";
 }
 
-void print_tick(Machine& machine) {
-    machine.step();
-    std::cout << "line=" << machine.source_line << ' ' << status_name(machine.status);
+void STEE_PrintTick(Machine& machine) {
+    machine.STEE_Step();
+    std::cout << "line=" << machine.source_line << ' ' << STEE_StatusName(machine.status);
     if (machine.has_move) {
         std::cout << " PTP axis=" << machine.axis << " target=" << machine.target;
         if (machine.relative) std::cout << " relative";
@@ -46,31 +46,35 @@ void print_tick(Machine& machine) {
     std::cout << '\n';
 }
 
-void print_variables(const Machine& machine) {
+void STEE_PrintVariables(const Machine& machine) {
     for (const auto& variable : machine.program.variables) {
-        if (variable.dimensions.empty())
-            std::cout << variable.name << '=' << machine.variables[variable.base] << '\n';
+        if (variable.fast_local || !variable.dimensions.empty()) continue;
+        if (variable.string_capacity) {
+            std::cout << variable.name << '=' << std::quoted(machine.STEE_GetString(variable)) << '\n';
+        } else {
+            std::cout << variable.name << '=' << machine.STEE_Get(variable.name) << '\n';
+        }
     }
 }
 
-bool active(const Machine& machine) {
+bool STEE_Active(const Machine& machine) {
     return machine.status == Status::running || machine.status == Status::waiting;
 }
 
-void wait_until_next_poll(const Machine& machine) {
-    const auto ns = std::min<std::uint64_t>(machine.remaining_delay_ns(), 1000000);
+void STEE_WaitUntilNextPoll(const Machine& machine) {
+    const auto ns = std::min<std::uint64_t>(machine.STEE_RemainingDelayNs(), 1000000);
     if (ns) std::this_thread::sleep_for(std::chrono::nanoseconds(ns));
 }
 
-int run(Machine& machine, std::size_t limit) {
+int STEE_Run(Machine& machine, std::size_t limit) {
     for (std::size_t tick = 0; tick < limit; ++tick) {
-        print_tick(machine);
-        if (machine.status == Status::waiting && machine.timed_waiting()) {
-            wait_until_next_poll(machine);
+        STEE_PrintTick(machine);
+        if (machine.status == Status::waiting && machine.STEE_TimedWaiting()) {
+            STEE_WaitUntilNextPoll(machine);
             continue;
         }
         if (machine.status != Status::running) {
-            print_variables(machine);
+            STEE_PrintVariables(machine);
             if (machine.status == Status::done) return 0;
             return machine.status == Status::waiting ? 2 : 1;
         }
@@ -79,26 +83,26 @@ int run(Machine& machine, std::size_t limit) {
     return 3;
 }
 
-void debug_help() {
+void STEE_DebugHelp() {
     std::cout << "step | continue | break LINE | delete LINE | list | where\n"
                  "vars | print NAME | set NAME VALUE | help | quit\n";
 }
 
-void where(const Machine& machine) {
-    if (active(machine)) {
+void STEE_Where(const Machine& machine) {
+    if (STEE_Active(machine)) {
         const auto& line = machine.program.lines[machine.pc];
         std::cout << "next " << line.number << ':' << machine.command + 1 << ' '
                   << line.source << '\n';
     } else {
-        std::cout << status_name(machine.status) << " at line " << machine.source_line << '\n';
+        std::cout << STEE_StatusName(machine.status) << " at line " << machine.source_line << '\n';
     }
 }
 
-int debug(Machine& machine, std::size_t limit) {
+int STEE_Debug(Machine& machine, std::size_t limit) {
     std::set<std::size_t> breaks;
     bool at_breakpoint = false;
-    debug_help();
-    where(machine);
+    STEE_DebugHelp();
+    STEE_Where(machine);
     std::string input;
     while (std::cout << "acspl> " && std::getline(std::cin, input)) {
         std::istringstream words(input);
@@ -109,7 +113,7 @@ int debug(Machine& machine, std::size_t limit) {
         try {
             if (op == "quit" && args.size() == 1) break;
             if (op == "help" && args.size() == 1) {
-                debug_help();
+                STEE_DebugHelp();
             } else if (op == "list" && args.size() == 1) {
                 std::size_t last_line = 0;
                 for (const auto& line : machine.program.lines) {
@@ -119,16 +123,16 @@ int debug(Machine& machine, std::size_t limit) {
                     last_line = line.number;
                 }
             } else if (op == "where" && args.size() == 1) {
-                where(machine);
+                STEE_Where(machine);
             } else if (op == "vars" && args.size() == 1) {
-                print_variables(machine);
+                STEE_PrintVariables(machine);
             } else if (op == "print" && args.size() == 2) {
-                const auto value = machine.get(args[1]);
-                std::cout << uppercase(args[1]) << '=' << value << '\n';
+                const auto value = machine.STEE_Get(args[1]);
+                std::cout << STEE_Uppercase(args[1]) << '=' << value << '\n';
             } else if (op == "set" && args.size() == 3) {
-                machine.set(args[1], parse_number(args[2]));
+                machine.STEE_Set(args[1], STEE_ParseNumber(args[2]));
             } else if (op == "break" && args.size() == 2) {
-                const auto number = positive(args[1]);
+                const auto number = STEE_Positive(args[1]);
                 bool found = false;
                 for (const auto& line : machine.program.lines) {
                     if (line.number == number) found = true;
@@ -136,14 +140,14 @@ int debug(Machine& machine, std::size_t limit) {
                 if (!found) throw std::runtime_error("line is not executable");
                 breaks.insert(number);
             } else if (op == "delete" && args.size() == 2) {
-                breaks.erase(positive(args[1]));
+                breaks.erase(STEE_Positive(args[1]));
             } else if (op == "step" && args.size() == 1) {
                 at_breakpoint = false;
-                if (active(machine)) print_tick(machine);
-                where(machine);
+                if (STEE_Active(machine)) STEE_PrintTick(machine);
+                STEE_Where(machine);
             } else if (op == "continue" && args.size() == 1) {
                 std::size_t tick = 0;
-                for (; tick < limit && active(machine); ++tick) {
+                for (; tick < limit && STEE_Active(machine); ++tick) {
                     const auto line = machine.program.lines[machine.pc].number;
                     if (!at_breakpoint && machine.command == 0 && machine.status == Status::running && breaks.count(line)) {
                         std::cout << "breakpoint at line " << line << '\n';
@@ -151,14 +155,14 @@ int debug(Machine& machine, std::size_t limit) {
                         break;
                     }
                     at_breakpoint = false;
-                    print_tick(machine);
+                    STEE_PrintTick(machine);
                     if (machine.status == Status::waiting) {
-                        if (!machine.timed_waiting()) break;
-                        wait_until_next_poll(machine);
+                        if (!machine.STEE_TimedWaiting()) break;
+                        STEE_WaitUntilNextPoll(machine);
                     }
                 }
-                if (tick == limit && active(machine)) std::cout << "tick limit reached\n";
-                where(machine);
+                if (tick == limit && STEE_Active(machine)) std::cout << "tick limit reached\n";
+                STEE_Where(machine);
             } else {
                 throw std::runtime_error("unknown command or wrong number of arguments");
             }
@@ -169,7 +173,7 @@ int debug(Machine& machine, std::size_t limit) {
     return machine.status == Status::fault ? 1 : 0;
 }
 
-void usage() {
+void STEE_Usage() {
     std::cout << "acspl check SOURCE [--max-line-tokens N]\n"
                  "acspl compile SOURCE OUTPUT_DIR [--max-line-tokens N]\n"
                  "acspl run|debug SOURCE [--set NAME=VALUE] [--max-ticks N]\n"
@@ -186,14 +190,14 @@ void usage() {
 }
 } // namespace
 
-int run_acspl_cli(int argc, char** argv) {
+int STEE_RunACSPLCLI(int argc, char** argv) {
     std::cout << std::setprecision(17);
     if (argc == 2 && std::string_view(argv[1]) == "--help") {
-        usage();
+        STEE_Usage();
         return 0;
     }
     if (argc < 3) {
-        usage();
+        STEE_Usage();
         return 1;
     }
     const std::string mode = argv[1];
@@ -216,29 +220,29 @@ int run_acspl_cli(int argc, char** argv) {
             const std::string_view flag = argv[index];
             if (++index == argc) throw std::runtime_error("missing value for " + std::string(flag));
             const std::string_view value = argv[index];
-            if (flag == "--max-line-tokens") token_limit = positive(value);
-            else if (execute && flag == "--max-ticks") tick_limit = positive(value);
+            if (flag == "--max-line-tokens") token_limit = STEE_Positive(value);
+            else if (execute && flag == "--max-ticks") tick_limit = STEE_Positive(value);
             else if (execute && flag == "--set") {
                 const auto equal = value.find('=');
                 if (equal == 0 || equal == std::string_view::npos)
                     throw std::runtime_error("expected NAME=VALUE");
-                inputs.emplace_back(value.substr(0, equal), parse_number(value.substr(equal + 1)));
+                inputs.emplace_back(value.substr(0, equal), STEE_ParseNumber(value.substr(equal + 1)));
             } else {
                 throw std::runtime_error("unknown option: " + std::string(flag));
             }
         }
 
-        const auto program = compile(read_file(source), token_limit);
+        const auto program = STEE_Compile(STEE_ReadFile(source), token_limit);
         if (mode == "check") {
             std::cout << "OK: " << program.lines.size() << " executable lines, "
                       << program.variables.size() << " variables\n";
         } else if (mode == "compile") {
-            emit_native(program, output);
+            STEE_EmitNative(program, output);
             std::cout << "Generated " << (output / "acspl.cpp") << " and acspl.h\n";
         } else {
             Machine machine(program);
-            for (const auto& input : inputs) machine.set(input.first, input.second);
-            return mode == "debug" ? debug(machine, tick_limit) : run(machine, tick_limit);
+            for (const auto& input : inputs) machine.STEE_Set(input.first, input.second);
+            return mode == "debug" ? STEE_Debug(machine, tick_limit) : STEE_Run(machine, tick_limit);
         }
     } catch (const std::exception& error) {
         std::cerr << source.string() << ": " << error.what() << '\n';
