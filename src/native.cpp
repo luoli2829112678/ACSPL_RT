@@ -12,7 +12,7 @@
 namespace acspl {
 namespace {
 
-const char* STEE_Symbol(Op op) {
+const char* HRAPL_Symbol(Op op) {
     switch (op) {
     case Op::add: return "+";
     case Op::sub: return "-";
@@ -31,21 +31,21 @@ const char* STEE_Symbol(Op op) {
     }
 }
 
-std::string STEE_Variable(std::size_t slot) {
+std::string HRAPL_Variable(std::size_t slot) {
     return "c->vars[" + std::to_string(slot) + "u]";
 }
 
-std::string STEE_ScalarCell(const Variable& value) {
-    return value.fast_reference ? "reference_" + std::to_string(*value.fast_reference) : STEE_Variable(value.base);
+std::string HRAPL_ScalarCell(const Variable& value) {
+    return value.fast_reference ? "reference_" + std::to_string(*value.fast_reference) : HRAPL_Variable(value.base);
 }
 
-std::string_view STEE_MotionFormulaSymbol(Kind kind) {
-    if (kind == Kind::connect) return "STEE_AxisConnect";
-    if (kind == Kind::master) return "STEE_AxisMaster";
+std::string_view HRAPL_MotionFormulaSymbol(Kind kind) {
+    if (kind == Kind::connect) return "HRAPL_AxisConnect";
+    if (kind == Kind::master) return "HRAPL_AxisMaster";
     return {};
 }
 
-void STEE_EmitByteString(std::ostream& out, std::string_view contents) {
+void HRAPL_EmitByteString(std::ostream& out, std::string_view contents) {
     out << '"';
     for (const auto ch : contents) {
         const auto byte = static_cast<unsigned char>(ch);
@@ -54,14 +54,14 @@ void STEE_EmitByteString(std::ostream& out, std::string_view contents) {
     out << '"';
 }
 
-std::string STEE_ArrayView(const Variable& value) {
+std::string HRAPL_ArrayView(const Variable& value) {
     const bool vector = value.dimensions.size() == 1;
-    return "{&" + STEE_Variable(value.base) + ", " + std::to_string(vector ? 1 : value.dimensions[0])
+    return "{&" + HRAPL_Variable(value.base) + ", " + std::to_string(vector ? 1 : value.dimensions[0])
         + "u, " + std::to_string(value.dimensions.back()) + "u, " + (vector ? "true" : "false")
         + ", " + (value.integer ? "true" : "false") + "}";
 }
 
-const char* STEE_MatrixName(MatrixOperation operation) {
+const char* HRAPL_MatrixName(MatrixOperation operation) {
     switch (operation) {
     case MatrixOperation::copy: return "copy";
     case MatrixOperation::add: return "add";
@@ -77,16 +77,16 @@ const char* STEE_MatrixName(MatrixOperation operation) {
     throw std::logic_error("invalid MATRIX operation");
 }
 
-std::string STEE_MatrixView(const Variable& matrix) {
-    return "&" + STEE_Variable(matrix.base) + ", " + std::to_string(matrix.dimensions[0])
+std::string HRAPL_MatrixView(const Variable& matrix) {
+    return "&" + HRAPL_Variable(matrix.base) + ", " + std::to_string(matrix.dimensions[0])
          + "u, " + std::to_string(matrix.dimensions[1]) + "u";
 }
 
-void STEE_EmitMotionArray(std::ostream& out, const Program& program, const Command& command,
+void HRAPL_EmitMotionArray(std::ostream& out, const Program& program, const Command& command,
                        const std::vector<std::string>& values, const std::string& fault) {
     const auto& array = program.variables[command.arg];
     const auto axes = command.axis_count;
-    const auto rows = STEE_MotionArrayRows(array);
+    const auto rows = HRAPL_MotionArrayRows(array);
     const auto columns = array.dimensions.back();
     const bool mpoint = command.kind == Kind::mpoint;
     if (mpoint) {
@@ -94,34 +94,34 @@ void STEE_EmitMotionArray(std::ostream& out, const Program& program, const Comma
         const auto& points = values[axes + 1];
         out << "        if (!(" << used_rows << " == " << axes << ".0";
         for (auto row = axes + 1; row <= rows && row <= 2 * axes + 1; ++row) {
-            if (STEE_MPointRowsForAxes(row, axes)) out << " || " << used_rows << " == " << row << ".0";
+            if (HRAPL_MPointRowsForAxes(row, axes)) out << " || " << used_rows << " == " << row << ".0";
         }
         out << ") || !(" << points << " >= 1.0 && " << points << " <= " << columns
             << ".0 && std::trunc(" << points << ") == " << points << ")) return " << fault << ";\n";
     }
-    out << "        " << (mpoint ? "STEE_AxisMPoint" : "STEE_AxisProjection")
+    out << "        " << (mpoint ? "HRAPL_AxisMPoint" : "HRAPL_AxisProjection")
         << "(axis_values, " << axes << "u, ";
-    STEE_EmitByteString(out, array.name);
-    out << ", &" << STEE_Variable(array.base) << ", " << rows << "u, " << columns << "u";
+    HRAPL_EmitByteString(out, array.name);
+    out << ", &" << HRAPL_Variable(array.base) << ", " << rows << "u, " << columns << "u";
     if (mpoint)
         out << ", static_cast<std::size_t>(" << values[axes] << "), static_cast<std::size_t>("
             << values[axes + 1] << ')';
     out << ");\n";
 }
 
-void STEE_EmitMatrix(std::ostream& out, const Program& program, const Command& command,
+void HRAPL_EmitMatrix(std::ostream& out, const Program& program, const Command& command,
                  const std::string& value, const std::string& fault) {
     const auto& instruction = command.matrix;
     const auto input = [&](std::optional<std::size_t> slot) {
-        return slot ? "{" + STEE_MatrixView(program.variables[*slot]) + "}" : "{}";
+        return slot ? "{" + HRAPL_MatrixView(program.variables[*slot]) + "}" : "{}";
     };
-    out << "        if (!acspl_matrix::STEE_Execute(acspl_matrix::Operation::" << STEE_MatrixName(instruction.operation)
+    out << "        if (!acspl_matrix::HRAPL_Execute(acspl_matrix::Operation::" << HRAPL_MatrixName(instruction.operation)
         << ", " << input(instruction.left) << ", " << input(instruction.right)
-        << ", {" << STEE_MatrixView(program.variables[command.arg]) << "}, "
+        << ", {" << HRAPL_MatrixView(program.variables[command.arg]) << "}, "
         << (value.empty() ? "0.0" : value) << ", c->matrix_workspace)) return " << fault << ";\n";
 }
 
-void STEE_EmitIndex(std::ostream& out, const std::string& index, std::size_t extent,
+void HRAPL_EmitIndex(std::ostream& out, const std::string& index, std::size_t extent,
                 const std::string& offset, const std::string& fault) {
     out << "        if (" << index << " < 0 || " << index << " >= " << extent
         << ".0 || std::trunc(" << index << ") != " << index << ") return " << fault << ";\n"
@@ -129,16 +129,16 @@ void STEE_EmitIndex(std::ostream& out, const std::string& index, std::size_t ext
         << "u + static_cast<std::size_t>(" << index << ");\n";
 }
 
-std::string STEE_EmitElement(std::ostream& out, const Variable& array,
+std::string HRAPL_EmitElement(std::ostream& out, const Variable& array,
                          const std::vector<std::string>& indices,
                          const std::string& offset, const std::string& fault) {
     out << "        std::size_t " << offset << " = 0;\n";
     for (std::size_t i = 0; i < indices.size(); ++i)
-        STEE_EmitIndex(out, indices[i], array.dimensions[i], offset, fault);
+        HRAPL_EmitIndex(out, indices[i], array.dimensions[i], offset, fault);
     return "c->vars[" + std::to_string(array.base) + "u + " + offset + "]";
 }
 
-void STEE_EmitLoad(std::ostream& out, const std::string& cell, const std::string& name,
+void HRAPL_EmitLoad(std::ostream& out, const std::string& cell, const std::string& name,
                bool increment, const std::string& fault) {
     out << "        const double " << name << " = " << cell << ";\n";
     if (increment) {
@@ -148,83 +148,83 @@ void STEE_EmitLoad(std::ostream& out, const std::string& cell, const std::string
     }
 }
 
-void STEE_EmitBitWord(std::ostream& out, const std::string& value, const std::string& name,
+void HRAPL_EmitBitWord(std::ostream& out, const std::string& value, const std::string& name,
                    const std::string& fault) {
     out << "        uint32_t " << name << ";\n"
-        << "        if (!STEE_BitWord(" << value << ", " << name << ")) return " << fault << ";\n";
+        << "        if (!HRAPL_BitWord(" << value << ", " << name << ")) return " << fault << ";\n";
 }
 
-void STEE_EmitBitPosition(std::ostream& out, const std::string& value, const std::string& name,
+void HRAPL_EmitBitPosition(std::ostream& out, const std::string& value, const std::string& name,
                        bool round, const std::string& fault) {
     out << "        unsigned " << name << ";\n"
-        << "        if (!STEE_BitPosition(";
+        << "        if (!HRAPL_BitPosition(";
     if (round) out << "std::round(";
     out << value << (round ? ")" : "") << ", " << name << ")) return " << fault << ";\n";
 }
 
-std::string STEE_EmitExpression(std::ostream& out, const Program& program,
+std::string HRAPL_EmitExpression(std::ostream& out, const Program& program,
                             const std::vector<Operand>& expr, const std::string& fault,
                             const std::string& prefix = "v");
 
-void STEE_EmitString(std::ostream& out, const Program& program, const StringExpression& expr,
+void HRAPL_EmitString(std::ostream& out, const Program& program, const StringExpression& expr,
                  const std::string& fault, const std::string& name) {
     out << "        StringValue " << name << ";\n";
     for (std::size_t i = 0; i < expr.size(); ++i) {
         const auto& part = expr[i];
         if (!part.slot) {
-            out << "        if (!STEE_AppendString(" << name << ", ";
-            STEE_EmitByteString(out, part.literal);
+            out << "        if (!HRAPL_AppendString(" << name << ", ";
+            HRAPL_EmitByteString(out, part.literal);
             out << ", " << part.literal.size() << "u)) return " << fault << ";\n";
             continue;
         }
         const auto& target = program.variables[*part.slot];
-        auto cell = STEE_Variable(target.base);
+        auto cell = HRAPL_Variable(target.base);
         if (!part.indices.empty()) {
             const auto prefix = name + "_p" + std::to_string(i);
             const auto offset = prefix + "_offset";
             out << "        std::size_t " << offset << " = 0;\n";
             for (std::size_t j = 0; j < part.indices.size(); ++j) {
-                const auto index = STEE_EmitExpression(out, program, part.indices[j], fault,
+                const auto index = HRAPL_EmitExpression(out, program, part.indices[j], fault,
                                                    prefix + "_i" + std::to_string(j) + "_");
-                STEE_EmitIndex(out, index, target.dimensions[j], offset, fault);
+                HRAPL_EmitIndex(out, index, target.dimensions[j], offset, fault);
             }
             cell = "c->vars[" + std::to_string(target.base) + "u + " + offset
                  + " * " + std::to_string(target.string_capacity) + "u]";
         }
-        out << "        if (!STEE_AppendString(" << name << ", &" << cell << ", "
+        out << "        if (!HRAPL_AppendString(" << name << ", &" << cell << ", "
             << target.string_capacity << "u)) return " << fault << ";\n";
     }
 }
 
-void STEE_EmitDisplay(std::ostream& out, const Program& program, const DisplayInstruction& instruction,
+void HRAPL_EmitDisplay(std::ostream& out, const Program& program, const DisplayInstruction& instruction,
                   const std::string& fault) {
     out << "        acspl_display::Output display(c->display_workspace, sizeof(c->display_workspace));\n";
     for (std::size_t i = 0; i < instruction.parts.size(); ++i) {
         const auto& part = instruction.parts[i];
         if (const auto* text = std::get_if<std::string>(&part.value)) {
-            out << "        if (!display.STEE_Append(std::string_view(";
-            STEE_EmitByteString(out, *text);
+            out << "        if (!display.HRAPL_Append(std::string_view(";
+            HRAPL_EmitByteString(out, *text);
             out << ", " << text->size() << "u))) return " << fault << ";\n";
             continue;
         }
         const auto prefix = "display_part" + std::to_string(i) + "_";
         std::string value;
         if (const auto* numeric = std::get_if<std::vector<Operand>>(&part.value)) {
-            value = STEE_EmitExpression(out, program, *numeric, fault, prefix);
+            value = HRAPL_EmitExpression(out, program, *numeric, fault, prefix);
         } else {
-            STEE_EmitString(out, program, std::get<StringExpression>(part.value), fault, prefix);
+            HRAPL_EmitString(out, program, std::get<StringExpression>(part.value), fault, prefix);
             value = "std::string_view(reinterpret_cast<const char*>(" + prefix + ".bytes), " + prefix + ".size)";
         }
         const auto& format = part.format;
-        out << "        if (!display.STEE_Append(" << value << ", {'" << format.type << "', " << format.width
+        out << "        if (!display.HRAPL_Append(" << value << ", {'" << format.type << "', " << format.width
             << "u, " << format.precision << ", " << (format.zero_pad ? "true" : "false")
             << "})) return " << fault << ";\n";
     }
-    out << "        if (!display.STEE_Publish(" << (instruction.newline ? "true" : "false")
+    out << "        if (!display.HRAPL_Publish(" << (instruction.newline ? "true" : "false")
         << ")) return " << fault << ";\n";
 }
 
-std::string STEE_EmitExpression(std::ostream& out, const Program& program,
+std::string HRAPL_EmitExpression(std::ostream& out, const Program& program,
                             const std::vector<Operand>& expr, const std::string& fault,
                             const std::string& prefix) {
     std::vector<std::string> stack;
@@ -236,28 +236,28 @@ std::string STEE_EmitExpression(std::ostream& out, const Program& program,
                 << std::setprecision(std::numeric_limits<double>::max_digits10)
                 << term.number << ";\n";
         } else if (term.op == Op::variable || term.op == Op::inc_variable) {
-            STEE_EmitLoad(out, STEE_ScalarCell(program.variables[term.slot]), name, term.op == Op::inc_variable, fault);
+            HRAPL_EmitLoad(out, HRAPL_ScalarCell(program.variables[term.slot]), name, term.op == Op::inc_variable, fault);
         } else if (term.op == Op::time) {
-            out << "        const double " << name << " = STEE_CurrentTime(c);\n";
+            out << "        const double " << name << " = HRAPL_CurrentTime(c);\n";
         } else if (term.op == Op::element || term.op == Op::inc_element) {
             const auto& array = program.variables[term.slot];
             const auto first = stack.end() - array.dimensions.size();
             const std::vector<std::string> indices(first, stack.end());
             stack.erase(first, stack.end());
-            const auto cell = STEE_EmitElement(out, array, indices, name + "_offset", fault);
-            STEE_EmitLoad(out, cell, name, term.op == Op::inc_element, fault);
+            const auto cell = HRAPL_EmitElement(out, array, indices, name + "_offset", fault);
+            HRAPL_EmitLoad(out, cell, name, term.op == Op::inc_element, fault);
         } else if (term.op == Op::neg || term.op == Op::logical_not) {
             out << "        const double " << name << " = " << (term.op == Op::neg ? '-' : '!')
                 << stack.back() << ";\n";
             stack.pop_back();
         } else if (term.op == Op::bit_not) {
-            STEE_EmitBitWord(out, stack.back(), name + "_word", fault);
-            out << "        const double " << name << " = STEE_SignedWord(~" << name << "_word);\n";
+            HRAPL_EmitBitWord(out, stack.back(), name + "_word", fault);
+            out << "        const double " << name << " = HRAPL_SignedWord(~" << name << "_word);\n";
             stack.pop_back();
         } else if (term.op == Op::string_compare) {
-            STEE_EmitString(out, program, term.strings->left, fault, name + "_left");
-            STEE_EmitString(out, program, term.strings->right, fault, name + "_right");
-            out << "        const double " << name << " = STEE_EqualStrings(" << name << "_left, "
+            HRAPL_EmitString(out, program, term.strings->left, fault, name + "_left");
+            HRAPL_EmitString(out, program, term.strings->right, fault, name + "_right");
+            out << "        const double " << name << " = HRAPL_EqualStrings(" << name << "_left, "
                 << name << "_right) == " << (term.strings->equal ? "true" : "false") << ";\n";
         } else if (term.op == Op::array_call) {
             const auto& call = term.array;
@@ -272,9 +272,9 @@ std::string STEE_EmitExpression(std::ostream& out, const Program& program,
             }
             const auto copies = call.operation == array_ops::Operation::copy;
             out << "        double " << name << ";\n"
-                << "        if (!acspl::array_ops::STEE_Evaluate(static_cast<acspl::array_ops::Operation>("
-                << static_cast<unsigned>(call.operation) << "), " << STEE_ArrayView(program.variables[call.source])
-                << ", " << (copies ? STEE_ArrayView(program.variables[call.destination]) : "{}") << ", "
+                << "        if (!acspl::array_ops::HRAPL_Evaluate(static_cast<acspl::array_ops::Operation>("
+                << static_cast<unsigned>(call.operation) << "), " << HRAPL_ArrayView(program.variables[call.source])
+                << ", " << (copies ? HRAPL_ArrayView(program.variables[call.destination]) : "{}") << ", "
                 << (call.argc ? name + "_args" : "nullptr") << ", " << call.argc << "u, "
                 << (copies ? "c->array_scratch" : "nullptr") << ", " << name << ")) return " << fault << ";\n";
             stack.resize(first);
@@ -287,7 +287,7 @@ std::string STEE_EmitExpression(std::ostream& out, const Program& program,
             std::size_t reference = 0;
             for (const auto& parameter : function.parameters) {
                 if (parameter.reference)
-                    out << ", " << STEE_ScalarCell(program.variables[(*term.fast_references)[reference++]]);
+                    out << ", " << HRAPL_ScalarCell(program.variables[(*term.fast_references)[reference++]]);
                 else
                     out << ", " << stack[value++];
             }
@@ -325,13 +325,13 @@ std::string STEE_EmitExpression(std::ostream& out, const Program& program,
             case Op::shl:
             case Op::shr:
             case Op::bit_select:
-                STEE_EmitBitWord(out, left, name + "_word", fault);
-                STEE_EmitBitPosition(out, right, name + "_count", term.op == Op::bit_select, fault);
+                HRAPL_EmitBitWord(out, left, name + "_word", fault);
+                HRAPL_EmitBitPosition(out, right, name + "_count", term.op == Op::bit_select, fault);
                 out << "        const double " << name << " = ";
                 if (term.op == Op::shl)
-                    out << "STEE_SignedWord(" << name << "_word << " << name << "_count)";
+                    out << "HRAPL_SignedWord(" << name << "_word << " << name << "_count)";
                 else if (term.op == Op::shr)
-                    out << "STEE_SignedWord(STEE_ShiftRight(" << name << "_word, " << name << "_count))";
+                    out << "HRAPL_SignedWord(HRAPL_ShiftRight(" << name << "_word, " << name << "_count))";
                 else
                     out << '(' << name << "_word >> " << name << "_count) & 1u";
                 out << ";\n";
@@ -339,14 +339,14 @@ std::string STEE_EmitExpression(std::ostream& out, const Program& program,
             case Op::bit_and:
             case Op::bit_or:
             case Op::bit_xor:
-                STEE_EmitBitWord(out, left, name + "_left", fault);
-                STEE_EmitBitWord(out, right, name + "_right", fault);
-                out << "        const double " << name << " = STEE_SignedWord(" << name << "_left "
-                    << STEE_Symbol(term.op) << ' ' << name << "_right);\n";
+                HRAPL_EmitBitWord(out, left, name + "_left", fault);
+                HRAPL_EmitBitWord(out, right, name + "_right", fault);
+                out << "        const double " << name << " = HRAPL_SignedWord(" << name << "_left "
+                    << HRAPL_Symbol(term.op) << ' ' << name << "_right);\n";
                 break;
             default:
                 out << "        const double " << name << " = " << left << ' '
-                    << STEE_Symbol(term.op) << ' ' << right << ";\n";
+                    << HRAPL_Symbol(term.op) << ' ' << right << ";\n";
                 break;
             }
         }
@@ -357,17 +357,17 @@ std::string STEE_EmitExpression(std::ostream& out, const Program& program,
     return stack.empty() ? "" : stack.back();
 }
 
-void STEE_EmitDelay(std::ostream& out, const Program& program, const std::vector<Operand>& expression,
+void HRAPL_EmitDelay(std::ostream& out, const Program& program, const std::vector<Operand>& expression,
                 const std::string& fault, std::size_t index) {
     out << "        if (c->wait_duration_ns) {\n"
-           "            if (STEE_WaitClock(c) - c->wait_start_ns < c->wait_duration_ns) return ACSPL_WAITING;\n"
+           "            if (HRAPL_WaitClock(c) - c->wait_start_ns < c->wait_duration_ns) return ACSPL_WAITING;\n"
            "            c->wait_duration_ns = 0;\n"
            "        } else {\n";
-    const auto value = STEE_EmitExpression(out, program, expression, fault, "delay_");
+    const auto value = HRAPL_EmitExpression(out, program, expression, fault, "delay_");
     out << "            const double ns = std::ceil(" << value << " * 1000000.0);\n"
         << "            if (" << value << " < 0 || ns >= 0x1p64) return " << fault << ";\n"
         << "            if (ns > 0) {\n"
-           "                c->wait_start_ns = STEE_WaitClock(c);\n"
+           "                c->wait_start_ns = HRAPL_WaitClock(c);\n"
            "                c->wait_duration_ns = static_cast<uint64_t>(ns);\n"
         << "                c->command = " << index << "u;\n"
            "                return ACSPL_WAITING;\n"
@@ -375,50 +375,50 @@ void STEE_EmitDelay(std::ostream& out, const Program& program, const std::vector
            "        }\n";
 }
 
-void STEE_EmitCommand(std::ostream& out, const Program& program, const Command& command,
+void HRAPL_EmitCommand(std::ostream& out, const Program& program, const Command& command,
                   std::size_t pc, std::size_t index) {
-    const auto fault = "STEE_NumericFault(c, " + std::to_string(command.source_line) + "u)";
+    const auto fault = "HRAPL_NumericFault(c, " + std::to_string(command.source_line) + "u)";
     if (command.kind == Kind::delay) {
-        STEE_EmitDelay(out, program, command.expr, fault, index);
+        HRAPL_EmitDelay(out, program, command.expr, fault, index);
         return;
     }
     const auto arg = command.arg;
     std::string destination;
     if (command.kind == Kind::assign) {
         const auto& target = program.variables[arg];
-        destination = STEE_ScalarCell(target);
+        destination = HRAPL_ScalarCell(target);
         if (!command.indices.empty()) {
             out << "        std::size_t destination_offset = 0;\n";
             for (std::size_t i = 0; i < command.indices.size(); ++i) {
-                const auto index = STEE_EmitExpression(out, program, command.indices[i], fault,
+                const auto index = HRAPL_EmitExpression(out, program, command.indices[i], fault,
                                                    "idx" + std::to_string(i) + "_");
-                STEE_EmitIndex(out, index, target.dimensions[i], "destination_offset", fault);
+                HRAPL_EmitIndex(out, index, target.dimensions[i], "destination_offset", fault);
             }
             destination = "c->vars[" + std::to_string(target.base) + "u + destination_offset";
             if (target.string_capacity) destination += " * " + std::to_string(target.string_capacity) + "u";
             destination += "]";
         }
         if (!command.bit_index.empty()) {
-            const auto bit = STEE_EmitExpression(out, program, command.bit_index, fault, "bit");
-            STEE_EmitBitPosition(out, bit, "destination_bit", false, fault);
+            const auto bit = HRAPL_EmitExpression(out, program, command.bit_index, fault, "bit");
+            HRAPL_EmitBitPosition(out, bit, "destination_bit", false, fault);
         }
     }
-    const auto value = STEE_EmitExpression(out, program, command.expr, fault);
+    const auto value = HRAPL_EmitExpression(out, program, command.expr, fault);
     switch (command.kind) {
-    case Kind::display: STEE_EmitDisplay(out, program, command.display, fault); break;
-    case Kind::matrix: STEE_EmitMatrix(out, program, command, value, fault); break;
+    case Kind::display: HRAPL_EmitDisplay(out, program, command.display, fault); break;
+    case Kind::matrix: HRAPL_EmitMatrix(out, program, command, value, fault); break;
     case Kind::invoke: break; // 求值步骤已经调用函数并检查返回值。
     case Kind::assign:
         if (program.variables[arg].string_capacity) {
-            STEE_EmitString(out, program, command.string_expr, fault, "assigned");
-            out << "        if (!STEE_StoreString(&" << destination << ", "
+            HRAPL_EmitString(out, program, command.string_expr, fault, "assigned");
+            out << "        if (!HRAPL_StoreString(&" << destination << ", "
                 << program.variables[arg].string_capacity << "u, assigned)) return " << fault << ";\n";
             break;
         }
         if (!command.bit_index.empty()) {
-            STEE_EmitBitWord(out, destination, "destination_word", fault);
+            HRAPL_EmitBitWord(out, destination, "destination_word", fault);
             out << "        const uint32_t mask = uint32_t{1} << destination_bit;\n"
-                << "        " << destination << " = STEE_SignedWord(" << value
+                << "        " << destination << " = HRAPL_SignedWord(" << value
                 << " == 0 ? destination_word & ~mask : destination_word | mask);\n";
             break;
         }
@@ -431,7 +431,7 @@ void STEE_EmitCommand(std::ostream& out, const Program& program, const Command& 
             << (program.variables[arg].integer ? "integer" : value) << ";\n";
         break;
     case Kind::branch:
-        out << "        if (!" << value << ") return STEE_Advance(c, " << arg << "u);\n";
+        out << "        if (!" << value << ") return HRAPL_Advance(c, " << arg << "u);\n";
         break;
     case Kind::skip_if_false:
         out << "        if (!" << value << ") c->command = " << arg << "u;\n";
@@ -447,7 +447,7 @@ void STEE_EmitCommand(std::ostream& out, const Program& program, const Command& 
         if (command.local_target)
             out << "        if (repetitions <= 0) c->command = " << arg << "u;\n        else {\n";
         else
-            out << "        if (repetitions <= 0) return STEE_Advance(c, " << arg << "u);\n";
+            out << "        if (repetitions <= 0) return HRAPL_Advance(c, " << arg << "u);\n";
         out << "        if (repetitions >= 0x1p64) return " << fault << ";\n"
             << "        c->loop_remaining[c->call_depth * " << program.loop_count << "u + "
             << command.loop_slot << "u] = static_cast<uint64_t>(repetitions);\n";
@@ -460,7 +460,7 @@ void STEE_EmitCommand(std::ostream& out, const Program& program, const Command& 
         if (command.local_target)
             out << "        if (--remaining) { c->command = " << arg << "u; return ACSPL_RUNNING; }\n";
         else
-            out << "        if (--remaining) return STEE_Advance(c, " << arg << "u);\n";
+            out << "        if (--remaining) return HRAPL_Advance(c, " << arg << "u);\n";
         break;
     case Kind::switch_branch: {
         out << "        if (std::trunc(" << value << ") != " << value << " || " << value
@@ -468,7 +468,7 @@ void STEE_EmitCommand(std::ostream& out, const Program& program, const Command& 
             << "        switch (static_cast<int32_t>(" << value << ")) {\n";
         const auto target = [&](std::size_t label) {
             if (command.local_target) out << "c->command = " << label << "u; break;\n";
-            else out << "return STEE_Advance(c, " << label << "u);\n";
+            else out << "return HRAPL_Advance(c, " << label << "u);\n";
         };
         for (const auto& entry : command.cases) {
             out << "        case " << entry.first << ": ";
@@ -480,7 +480,7 @@ void STEE_EmitCommand(std::ostream& out, const Program& program, const Command& 
         break;
     }
     case Kind::jump:
-        out << "        return STEE_Advance(c, " << arg << "u);\n";
+        out << "        return HRAPL_Advance(c, " << arg << "u);\n";
         break;
     case Kind::call: {
         const auto last = index + 1 == program.lines[pc].commands.size();
@@ -488,17 +488,17 @@ void STEE_EmitCommand(std::ostream& out, const Program& program, const Command& 
             << "u) { c->error = ACSPL_CALL_STACK; return ACSPL_FAULT; }\n"
             << "        c->returns[c->call_depth++] = {" << (last ? pc + 1 : pc)
             << "u, " << (last ? 0 : index + 1) << "u};\n"
-            << "        return STEE_Advance(c, " << arg << "u);\n";
+            << "        return HRAPL_Advance(c, " << arg << "u);\n";
         break;
     }
     case Kind::ret:
         if (!program.autoroutines.empty())
             out << "        if (c->autoroutine.active && c->call_depth == c->autoroutine.call_depth)\n"
-                   "            return STEE_ResumeInterrupted(c);\n";
+                   "            return HRAPL_ResumeInterrupted(c);\n";
         out << "        if (!c->call_depth || c->call_depth > " << max_call_depth
             << "u) { c->error = ACSPL_CALL_STACK; return ACSPL_FAULT; }\n"
             << "        const auto point = c->returns[--c->call_depth];\n"
-            << "        const auto result = STEE_Advance(c, point.pc);\n"
+            << "        const auto result = HRAPL_Advance(c, point.pc);\n"
             << "        c->command = point.command;\n"
             << "        return result;\n";
         break;
@@ -510,7 +510,7 @@ void STEE_EmitCommand(std::ostream& out, const Program& program, const Command& 
             out << "        if (" << value << ") {\n"
                    "            c->wait_duration_ns = 0;\n"
                    "        } else {\n";
-            STEE_EmitDelay(out, program, command.timeout, fault, index);
+            HRAPL_EmitDelay(out, program, command.timeout, fault, index);
             out << "        }\n";
         }
         break;
@@ -523,7 +523,7 @@ void STEE_EmitCommand(std::ostream& out, const Program& program, const Command& 
         const auto switches = command.axis_switches;
         std::vector<std::string> values;
         for (const auto& expression : command.axis_values)
-            values.push_back(STEE_EmitExpression(out, program, expression, fault, "axis_" + std::to_string(values.size()) + "_"));
+            values.push_back(HRAPL_EmitExpression(out, program, expression, fault, "axis_" + std::to_string(values.size()) + "_"));
         if (!values.empty()) {
             out << "        const double axis_values[] = {" << values.front();
             for (std::size_t i = 1; i < values.size(); ++i) out << ", " << values[i];
@@ -533,15 +533,15 @@ void STEE_EmitCommand(std::ostream& out, const Program& program, const Command& 
             out << "        if (" << values[i] << " < 0 || " << values[i] << " > 63 || std::trunc("
                 << values[i] << ") != " << values[i] << ") return " << fault << ";\n";
         if (command.kind != Kind::axis) {
-            STEE_EmitMotionArray(out, program, command, values, fault);
+            HRAPL_EmitMotionArray(out, program, command, values, fault);
             break;
         }
         const std::string_view name(command.axis_command->name);
-        const bool explicit_velocity = (switches & STEE_AxisSwitch('V')) != 0;
+        const bool explicit_velocity = HRAPL_HasPtpSwitch(switches, HRAPLPtpSwitch::VelocityOverride);
         if (name == "PTP" && explicit_velocity)
             out << "        if (axis_values[" << axes * 2 << "] <= 0) return " << fault << ";\n";
         if (name == "ENABLE" && axes == 1) {
-            out << "        if (!std::isfinite(STEE_InvokeEnable(axis_values))) return " << fault << ";\n";
+            out << "        if (!std::isfinite(HRAPL_InvokeEnable(axis_values))) return " << fault << ";\n";
         } else {
             out << "        " << command.axis_command->external_symbol << '('
                 << (values.empty() ? "nullptr" : "axis_values") << ", " << axes << "u, "
@@ -550,7 +550,7 @@ void STEE_EmitCommand(std::ostream& out, const Program& program, const Command& 
         if (name == "PTP" && axes == 1) {
             out << "        c->move.axis = static_cast<uint32_t>(axis_values[0]);\n"
                 << "        c->move.target = axis_values[1];\n"
-                << "        c->move.relative = " << ((switches & STEE_AxisSwitch('R')) != 0) << "u;\n"
+                << "        c->move.relative = " << HRAPL_HasPtpSwitch(switches, HRAPLPtpSwitch::Relative) << "u;\n"
                 << "        c->move.has_velocity = " << explicit_velocity << "u;\n"
                 << "        c->move.velocity = " << (explicit_velocity ? "axis_values[2]" : "0.0") << ";\n"
                 << "        ++c->move_count;\n";
@@ -561,14 +561,14 @@ void STEE_EmitCommand(std::ostream& out, const Program& program, const Command& 
     case Kind::master:
         out << "        if (!(" << value << " >= 0 && " << value << " <= " << ACSPLAxisMaxIndex
             << " && std::trunc(" << value << ") == " << value << ")) return " << fault << ";\n"
-            << "        " << STEE_MotionFormulaSymbol(command.kind) << "(static_cast<uint32_t>(" << value << "), ";
-        STEE_EmitByteString(out, command.motion_formula);
+            << "        " << HRAPL_MotionFormulaSymbol(command.kind) << "(static_cast<uint32_t>(" << value << "), ";
+        HRAPL_EmitByteString(out, command.motion_formula);
         out << ", " << command.motion_formula.size() << "u);\n";
         break;
     case Kind::interrupt:
         out << "        ++c->interrupt_count;\n";
         break;
-    case Kind::stop: out << "        return STEE_Finish(c);\n"; break;
+    case Kind::stop: out << "        return HRAPL_Finish(c);\n"; break;
     case Kind::buffer_control:
         if (!value.empty()) {
             out << "        if (" << value << " < 0 || " << value << " > 63 || std::trunc("
@@ -578,7 +578,7 @@ void STEE_EmitCommand(std::ostream& out, const Program& program, const Command& 
         switch (command.buffer_instruction.action) {
         case BufferAction::stop:
         case BufferAction::stop_all:
-            out << "        return STEE_Finish(c);\n";
+            out << "        return HRAPL_Finish(c);\n";
             break;
         case BufferAction::enable_on:
         case BufferAction::disable_on:
@@ -606,7 +606,7 @@ void STEE_EmitCommand(std::ostream& out, const Program& program, const Command& 
     }
 }
 
-std::string STEE_EmitFastScalar(std::ostream& out, const std::string& value, bool integer,
+std::string HRAPL_EmitFastScalar(std::ostream& out, const std::string& value, bool integer,
                              const std::string& rounded, const std::string& fault) {
     if (!integer) return value;
     out << "        const double " << rounded << " = std::round(" << value << ");\n"
@@ -615,14 +615,14 @@ std::string STEE_EmitFastScalar(std::ostream& out, const std::string& value, boo
     return rounded;
 }
 
-void STEE_EmitFastFunction(std::ostream& out, const Program& program, std::size_t index) {
+void HRAPL_EmitFastFunction(std::ostream& out, const Program& program, std::size_t index) {
     const auto& function = program.fast_functions[index];
     const auto arity = function.parameters.size();
-    const auto entry_fault = "STEE_NumericFault(c, " + std::to_string(function.body.number) + "u)";
+    const auto entry_fault = "HRAPL_NumericFault(c, " + std::to_string(function.body.number) + "u)";
     out << "[[maybe_unused]] static ACSPL_Status fastcall_" << index << "(ACSPL_Context *c, double& result";
     for (std::size_t i = 0; i < arity; ++i) {
         if (function.parameters[i].reference)
-            out << ", [[maybe_unused]] double& " << STEE_ScalarCell(program.variables[function.cells[i]]);
+            out << ", [[maybe_unused]] double& " << HRAPL_ScalarCell(program.variables[function.cells[i]]);
         else
             out << ", double parameter_" << i;
     }
@@ -630,9 +630,9 @@ void STEE_EmitFastFunction(std::ostream& out, const Program& program, std::size_
     for (std::size_t i = 0; i < function.cells.size(); ++i) {
         const auto& target = program.variables[function.cells[i]];
         if (target.fast_reference) continue;
-        const auto value = i < arity ? STEE_EmitFastScalar(out, "parameter_" + std::to_string(i), target.integer,
+        const auto value = i < arity ? HRAPL_EmitFastScalar(out, "parameter_" + std::to_string(i), target.integer,
                                       "rounded_" + std::to_string(i), entry_fault) : "0.0";
-        out << "        " << STEE_Variable(target.base) << " = " << value << ";\n";
+        out << "        " << HRAPL_Variable(target.base) << " = " << value << ";\n";
     }
     const auto& commands = function.body.commands;
     std::set<std::size_t> labels;
@@ -642,19 +642,19 @@ void STEE_EmitFastFunction(std::ostream& out, const Program& program, std::size_
         if (labels.count(i)) out << "    fast_line_" << i << ":\n";
         out << "    {\n";
         const auto& command = commands[i];
-        const auto fault = "STEE_NumericFault(c, " + std::to_string(command.source_line) + "u)";
+        const auto fault = "HRAPL_NumericFault(c, " + std::to_string(command.source_line) + "u)";
         switch (command.kind) {
         case Kind::ret: {
             std::string value = "0.0";
             if (!command.expr.empty()) {
-                value = STEE_EmitExpression(out, program, command.expr, fault);
-                value = STEE_EmitFastScalar(out, value, function.result == FastType::integer, "rounded", fault);
+                value = HRAPL_EmitExpression(out, program, command.expr, fault);
+                value = HRAPL_EmitFastScalar(out, value, function.result == FastType::integer, "rounded", fault);
             }
             out << "        result = " << value << ";\n        return ACSPL_RUNNING;\n";
             break;
         }
         case Kind::skip_if_false: {
-            const auto value = STEE_EmitExpression(out, program, command.expr, fault);
+            const auto value = HRAPL_EmitExpression(out, program, command.expr, fault);
             out << "        if (!" << value << ") goto fast_line_" << command.arg << ";\n";
             break;
         }
@@ -662,7 +662,7 @@ void STEE_EmitFastFunction(std::ostream& out, const Program& program, std::size_
             out << "        goto fast_line_" << command.arg << ";\n";
             break;
         default:
-            STEE_EmitCommand(out, program, command, 0, i);
+            HRAPL_EmitCommand(out, program, command, 0, i);
             break;
         }
         out << "    }\n";
@@ -674,9 +674,9 @@ void STEE_EmitFastFunction(std::ostream& out, const Program& program, std::size_
            "}\n";
 }
 
-void STEE_EmitAutoroutines(std::ostream& out, const Program& program) {
+void HRAPL_EmitAutoroutines(std::ostream& out, const Program& program) {
     if (program.autoroutines.empty()) return;
-    out << "static ACSPL_Status STEE_ResumeInterrupted(ACSPL_Context *c) {\n"
+    out << "static ACSPL_Status HRAPL_ResumeInterrupted(ACSPL_Context *c) {\n"
            "    c->pc = c->autoroutine.pc;\n"
            "    c->command = c->autoroutine.command;\n"
            "    c->wait_start_ns = c->autoroutine.wait_start_ns;\n"
@@ -684,14 +684,14 @@ void STEE_EmitAutoroutines(std::ostream& out, const Program& program) {
            "    c->autoroutine.active = 0;\n"
            "    return c->autoroutine.status;\n"
            "}\n"
-           "static ACSPL_Status STEE_PollAutoroutines(ACSPL_Context *c) {\n"
+           "static ACSPL_Status HRAPL_PollAutoroutines(ACSPL_Context *c) {\n"
            "    if (c->autoroutines_disabled) return c->status;\n"
            "    uint32_t selected = 0;\n";
     for (std::size_t i = 0; i < program.autoroutines.size(); ++i) {
         const auto& autoroutine = program.autoroutines[i];
-        const auto fault = "STEE_NumericFault(c, " + std::to_string(program.lines[autoroutine.header].number) + "u)";
+        const auto fault = "HRAPL_NumericFault(c, " + std::to_string(program.lines[autoroutine.header].number) + "u)";
         out << "    {\n";
-        const auto condition = STEE_EmitExpression(out, program, autoroutine.condition, fault);
+        const auto condition = HRAPL_EmitExpression(out, program, autoroutine.condition, fault);
         out << "        const bool level = " << condition << " != 0;\n"
             << "        if (level && !c->autoroutine_levels[" << i << "u] && !c->autoroutine.active && !selected)\n"
             << "            selected = " << autoroutine.header + 1 << "u;\n"
@@ -702,17 +702,17 @@ void STEE_EmitAutoroutines(std::ostream& out, const Program& program) {
            "    c->autoroutine = {c->pc, c->command, c->call_depth, c->status,\n"
            "                      c->wait_start_ns, c->wait_duration_ns, 1};\n"
            "    c->wait_start_ns = c->wait_duration_ns = 0;\n"
-           "    return STEE_Advance(c, selected);\n"
+           "    return HRAPL_Advance(c, selected);\n"
            "}\n";
 }
 
-void STEE_Replace(std::string& text, const std::string& marker, const std::string& value) {
+void HRAPL_Replace(std::string& text, const std::string& marker, const std::string& value) {
     const auto at = text.find(marker);
     if (at == std::string::npos) throw std::logic_error("missing template marker: " + marker);
-    text.STEE_Replace(at, marker.size(), value);
+    text.replace(at, marker.size(), value);
 }
 
-void STEE_WriteFile(const std::filesystem::path& path, const std::string& text) {
+void HRAPL_WriteFile(const std::filesystem::path& path, const std::string& text) {
     std::ofstream output(path, std::ios::binary);
     output.exceptions(std::ios::failbit | std::ios::badbit);
     output << text;
@@ -721,7 +721,7 @@ void STEE_WriteFile(const std::filesystem::path& path, const std::string& text) 
 
 } // namespace
 
-void STEE_EmitNative(const Program& program, const std::filesystem::path& output) {
+void HRAPL_EmitNative(const Program& program, const std::filesystem::path& output) {
     std::ostringstream slots, body, initializers, autoroutine_helpers, fastcall_helpers;
     std::set<std::string_view> externals, axis_externals, motion_formula_externals;
     bool reads_time = false, uses_mpoint = false, uses_projection = false;
@@ -745,10 +745,10 @@ void STEE_EmitNative(const Program& program, const std::filesystem::path& output
     for (std::size_t i = 0; i < program.fast_functions.size(); ++i) {
         const auto& function = program.fast_functions[i];
         for (const auto& command : function.body.commands) collect(collect, command.expr);
-        STEE_EmitFastFunction(fastcall_helpers, program, i);
+        HRAPL_EmitFastFunction(fastcall_helpers, program, i);
     }
     for (const auto& autoroutine : program.autoroutines) collect(collect, autoroutine.condition);
-    STEE_EmitAutoroutines(autoroutine_helpers, program);
+    HRAPL_EmitAutoroutines(autoroutine_helpers, program);
     initializers.imbue(std::locale::classic());
     initializers << std::scientific << std::setprecision(std::numeric_limits<double>::max_digits10);
     for (const auto& [slot, value] : program.initial_values)
@@ -778,19 +778,19 @@ void STEE_EmitNative(const Program& program, const std::filesystem::path& output
             for (const auto& expression : command.axis_values) collect(collect, expression);
             uses_mpoint |= command.kind == Kind::mpoint;
             uses_projection |= command.kind == Kind::projection;
-            if (const auto symbol = STEE_MotionFormulaSymbol(command.kind); !symbol.empty())
+            if (const auto symbol = HRAPL_MotionFormulaSymbol(command.kind); !symbol.empty())
                 motion_formula_externals.insert(symbol);
             if (command.axis_command) {
                 if (std::string_view(command.axis_command->name) == "ENABLE" && command.axis_count == 1)
-                    externals.insert("STEE_InvokeEnable");
+                    externals.insert("HRAPL_InvokeEnable");
                 else
                     axis_externals.insert(command.axis_command->external_symbol);
             }
             body << "    if (c->command <= " << i << "u) {\n";
-            STEE_EmitCommand(body, program, line.commands[i], pc, i);
+            HRAPL_EmitCommand(body, program, line.commands[i], pc, i);
             body << "    }\n";
         }
-        body << "    return STEE_Advance(c, " << pc + 1 << "u);\n";
+        body << "    return HRAPL_Advance(c, " << pc + 1 << "u);\n";
     }
 
     std::string header(native_header), source(native_source);
@@ -804,32 +804,32 @@ void STEE_EmitNative(const Program& program, const std::filesystem::path& output
         declarations += "extern \"C\" void " + std::string(symbol)
                       + "(uint32_t, const char*, std::size_t) noexcept;\n";
     if (uses_mpoint)
-        declarations += "extern \"C\" void STEE_AxisMPoint(const double*, std::size_t, const char*, "
+        declarations += "extern \"C\" void HRAPL_AxisMPoint(const double*, std::size_t, const char*, "
                         "const double*, std::size_t, std::size_t, std::size_t, std::size_t) noexcept;\n";
     if (uses_projection)
-        declarations += "extern \"C\" void STEE_AxisProjection(const double*, std::size_t, const char*, "
+        declarations += "extern \"C\" void HRAPL_AxisProjection(const double*, std::size_t, const char*, "
                         "const double*, std::size_t, std::size_t) noexcept;\n";
-    STEE_Replace(header, "@SLOTS@", slots.str());
-    STEE_Replace(header, "@COUNT@", std::to_string(program.storage ? program.storage : 1));
-    const auto array_scratch = STEE_ArrayCopyCapacity(program);
-    STEE_Replace(header, "@ARRAY_SCRATCH@", array_scratch
+    HRAPL_Replace(header, "@SLOTS@", slots.str());
+    HRAPL_Replace(header, "@COUNT@", std::to_string(program.storage ? program.storage : 1));
+    const auto array_scratch = HRAPL_ArrayCopyCapacity(program);
+    HRAPL_Replace(header, "@ARRAY_SCRATCH@", array_scratch
         ? "    double array_scratch[" + std::to_string(array_scratch) + "]; /* COPY 的暂存区。 */"
         : "");
-    STEE_Replace(header, "@CALL_DEPTH@", std::to_string(max_call_depth));
-    STEE_Replace(header, "@MATRIX_STORAGE@", program.matrix_workspace
+    HRAPL_Replace(header, "@CALL_DEPTH@", std::to_string(max_call_depth));
+    HRAPL_Replace(header, "@MATRIX_STORAGE@", program.matrix_workspace
         ? "    double matrix_workspace[" + std::to_string(program.matrix_workspace) + "];\n"
         : "");
-    STEE_Replace(source, "@MATRIX_KERNEL@", program.matrix_workspace ? native_matrix_kernel : "");
-    STEE_Replace(header, "@DISPLAY_STORAGE@", program.display_workspace
+    HRAPL_Replace(source, "@MATRIX_KERNEL@", program.matrix_workspace ? native_matrix_kernel : "");
+    HRAPL_Replace(header, "@DISPLAY_STORAGE@", program.display_workspace
         ? "    char display_workspace[" + std::to_string(program.display_workspace) + "];\n"
         : "");
-    STEE_Replace(source, "@DISPLAY_KERNEL@", program.display_workspace ? native_display_kernel : "");
-    STEE_Replace(header, "@LOOP_STORAGE@", program.loop_count
+    HRAPL_Replace(source, "@DISPLAY_KERNEL@", program.display_workspace ? native_display_kernel : "");
+    HRAPL_Replace(header, "@LOOP_STORAGE@", program.loop_count
         ? "    uint64_t loop_remaining[" + std::to_string(program.loop_count * (max_call_depth + 1))
           + "]; /* 各调用层的 LOOP 剩余次数。 */\n"
         : "");
     const bool has_autoroutines = !program.autoroutines.empty();
-    STEE_Replace(header, "@AUTOROUTINE_STORAGE@", has_autoroutines
+    HRAPL_Replace(header, "@AUTOROUTINE_STORAGE@", has_autoroutines
         ? "    uint8_t autoroutine_levels[" + std::to_string(program.autoroutines.size()) + "];\n"
           "    uint8_t autoroutines_disabled; /* ENABLEON 或 DISABLEON 设置的激活许可。 */\n"
           "    struct {\n"
@@ -839,26 +839,26 @@ void STEE_EmitNative(const Program& program, const std::filesystem::path& output
           "        uint8_t active;\n"
           "    } autoroutine; /* ON 挂起主程序时保存的执行位置和等待时间。 */\n"
         : "");
-    STEE_Replace(source, "@AUTOROUTINE_HELPERS@", autoroutine_helpers.str());
-    STEE_Replace(source, "@FASTCALL_HELPERS@", fastcall_helpers.str());
-    STEE_Replace(source, "@TERMINAL_TEST@", has_autoroutines
+    HRAPL_Replace(source, "@AUTOROUTINE_HELPERS@", autoroutine_helpers.str());
+    HRAPL_Replace(source, "@FASTCALL_HELPERS@", fastcall_helpers.str());
+    HRAPL_Replace(source, "@TERMINAL_TEST@", has_autoroutines
         ? "c->status == ACSPL_FAULT" : "c->status == ACSPL_DONE || c->status == ACSPL_FAULT");
-    STEE_Replace(source, "@STEP_CYCLE@", has_autoroutines
-        ? "    c->status = STEE_PollAutoroutines(c);\n"
-          "    if (c->status != ACSPL_DONE && c->status != ACSPL_FAULT) c->status = STEE_Step(c);"
-        : "    c->status = STEE_Step(c);");
-    STEE_Replace(source, "@AUTOROUTINE_TERMINAL@", has_autoroutines
+    HRAPL_Replace(source, "@STEP_CYCLE@", has_autoroutines
+        ? "    c->status = HRAPL_PollAutoroutines(c);\n"
+          "    if (c->status != ACSPL_DONE && c->status != ACSPL_FAULT) c->status = HRAPL_Step(c);"
+        : "    c->status = HRAPL_Step(c);");
+    HRAPL_Replace(source, "@AUTOROUTINE_TERMINAL@", has_autoroutines
         ? "    if (c->status == ACSPL_DONE || c->status == ACSPL_FAULT) c->autoroutine.active = 0;\n"
         : "");
-    STEE_Replace(source, "@LINES@", std::to_string(program.lines.size()));
-    STEE_Replace(source, "@TIME_INIT@", reads_time ? "    c->epoch_ns = STEE_WaitClock(c);" : "");
-    STEE_Replace(source, "@VARIABLE_INIT@", initializers.str());
-    STEE_Replace(source, "@ARRAY_KERNEL@", uses_array_functions ? array_kernel : "");
-    STEE_Replace(source, "@EXTERNALS@", declarations);
-    STEE_Replace(source, "@BODY@", body.str());
+    HRAPL_Replace(source, "@LINES@", std::to_string(program.lines.size()));
+    HRAPL_Replace(source, "@TIME_INIT@", reads_time ? "    c->epoch_ns = HRAPL_WaitClock(c);" : "");
+    HRAPL_Replace(source, "@VARIABLE_INIT@", initializers.str());
+    HRAPL_Replace(source, "@ARRAY_KERNEL@", uses_array_functions ? array_kernel : "");
+    HRAPL_Replace(source, "@EXTERNALS@", declarations);
+    HRAPL_Replace(source, "@BODY@", body.str());
     std::filesystem::create_directories(output);
-    STEE_WriteFile(output / "acspl.h", header);
-    STEE_WriteFile(output / "acspl.cpp", source);
+    HRAPL_WriteFile(output / "acspl.h", header);
+    HRAPL_WriteFile(output / "acspl.cpp", source);
 }
 
 } // namespace acspl

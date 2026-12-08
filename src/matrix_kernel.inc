@@ -18,21 +18,21 @@ struct Output {
     std::size_t columns;
 };
 
-inline void STEE_Identity(double* out, std::size_t order) {
+inline void HRAPL_Identity(double* out, std::size_t order) {
     std::fill_n(out, order * order, 0.0);
     for (std::size_t i = 0; i < order; ++i) out[i * order + i] = 1.0;
 }
 
-inline bool STEE_Finite(const double* cells, std::size_t count) {
+inline bool HRAPL_Finite(const double* cells, std::size_t count) {
     return std::all_of(cells, cells + count, [](double value) { return std::isfinite(value); });
 }
 
-inline bool STEE_Invert(Input input, double* out, double* work) {
+inline bool HRAPL_Invert(Input input, double* out, double* work) {
     const auto order = input.rows;
     const auto size = order * order;
-    if (!STEE_Finite(input.values, size)) return false;
+    if (!HRAPL_Finite(input.values, size)) return false;
     std::copy_n(input.values, size, work);
-    STEE_Identity(out, order);
+    HRAPL_Identity(out, order);
     for (std::size_t column = 0; column < order; ++column) {
         auto pivot = column;
         for (std::size_t row = column + 1; row < order; ++row) {
@@ -62,10 +62,10 @@ inline bool STEE_Invert(Input input, double* out, double* work) {
             }
         }
     }
-    return STEE_Finite(work, size) && STEE_Finite(out, size);
+    return HRAPL_Finite(work, size) && HRAPL_Finite(out, size);
 }
 
-inline void STEE_Multiply(Input left, Input right, double* out) {
+inline void HRAPL_Multiply(Input left, Input right, double* out) {
     for (std::size_t row = 0; row < left.rows; ++row) {
         for (std::size_t column = 0; column < right.columns; ++column) {
             double sum = 0;
@@ -77,7 +77,7 @@ inline void STEE_Multiply(Input left, Input right, double* out) {
 }
 
 // Compilation validates shapes and reserves workspace for the result and any inversion.
-inline bool STEE_Execute(Operation op, Input left, Input right, Output output, double scalar, double* work) {
+inline bool HRAPL_Execute(Operation op, Input left, Input right, Output output, double scalar, double* work) {
     const auto count = output.rows * output.columns;
     switch (op) {
     case Operation::copy:
@@ -90,7 +90,7 @@ inline bool STEE_Execute(Operation op, Input left, Input right, Output output, d
         for (std::size_t i = 0; i < count; ++i) work[i] = left.values[i] - right.values[i];
         break;
     case Operation::multiply:
-        STEE_Multiply(left, right, work);
+        HRAPL_Multiply(left, right, work);
         break;
     case Operation::scale:
         for (std::size_t i = 0; i < count; ++i) work[i] = left.values[i] * scalar;
@@ -100,12 +100,12 @@ inline bool STEE_Execute(Operation op, Input left, Input right, Output output, d
         break;
     case Operation::divide: {
         auto* inverse = work + count;
-        if (!STEE_Invert(right, inverse, inverse + right.rows * right.columns)) return false;
-        STEE_Multiply(left, {inverse, right.rows, right.columns}, work);
+        if (!HRAPL_Invert(right, inverse, inverse + right.rows * right.columns)) return false;
+        HRAPL_Multiply(left, {inverse, right.rows, right.columns}, work);
         break;
     }
     case Operation::identity:
-        STEE_Identity(work, output.rows);
+        HRAPL_Identity(work, output.rows);
         break;
     case Operation::transpose:
         for (std::size_t row = 0; row < left.rows; ++row)
@@ -113,10 +113,10 @@ inline bool STEE_Execute(Operation op, Input left, Input right, Output output, d
                 work[column * output.columns + row] = left.values[row * left.columns + column];
         break;
     case Operation::inverse:
-        if (!STEE_Invert(left, work, work + count)) return false;
+        if (!HRAPL_Invert(left, work, work + count)) return false;
         break;
     }
-    if (!STEE_Finite(work, count)) return false;
+    if (!HRAPL_Finite(work, count)) return false;
     std::copy_n(work, count, output.values);
     return true;
 }

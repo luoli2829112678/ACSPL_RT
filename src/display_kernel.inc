@@ -22,25 +22,25 @@ class Output {
 public:
     Output(char* buffer, std::size_t capacity) : bytes_(buffer), capacity_(capacity) {}
 
-    bool STEE_Append(std::string_view value) {
+    bool HRAPL_Append(std::string_view value) {
         if (value.size() > capacity_ - size_) return false;
         if (!value.empty()) std::copy_n(value.data(), value.size(), bytes_ + size_);
         size_ += value.size();
         return true;
     }
 
-    bool STEE_Append(std::string_view value, Format format) {
+    bool HRAPL_Append(std::string_view value, Format format) {
         if (format.precision >= 0) value = value.substr(0, static_cast<std::size_t>(format.precision));
-        return STEE_Pad(' ', STEE_Shortage(format.width, value.size())) && STEE_Append(value);
+        return HRAPL_Pad(' ', HRAPL_Shortage(format.width, value.size())) && HRAPL_Append(value);
     }
 
-    bool STEE_Append(double value, Format format) {
+    bool HRAPL_Append(double value, Format format) {
         if (!std::isfinite(value)) return false;
         if (format.type == 'c') {
             const auto integer = std::round(value);
             if (integer < 0 || integer > 127) return false;
             const char character = static_cast<char>(integer);
-            return STEE_Pad(' ', STEE_Shortage(format.width, 1)) && STEE_Append(std::string_view(&character, 1));
+            return HRAPL_Pad(' ', HRAPL_Shortage(format.width, 1)) && HRAPL_Append(std::string_view(&character, 1));
         }
 
         char text[number_capacity];
@@ -68,7 +68,7 @@ public:
                     if (*ch >= 'a' && *ch <= 'f') *ch = static_cast<char>(*ch - 'a' + 'A');
             if (format.precision >= 0) {
                 if (format.precision == 0 && integer == 0) length = 0;
-                extra_digits = STEE_Shortage(static_cast<std::size_t>(format.precision),
+                extra_digits = HRAPL_Shortage(static_cast<std::size_t>(format.precision),
                                         length - (integer < 0 && signed_decimal ? 1 : 0));
                 format.zero_pad = false;
             }
@@ -94,27 +94,27 @@ public:
         }
 
         auto number = std::string_view(text, length);
-        const auto padding = STEE_Shortage(format.width, length + extra_digits);
+        const auto padding = HRAPL_Shortage(format.width, length + extra_digits);
         if (format.zero_pad) extra_digits += padding;
-        else if (!STEE_Pad(' ', padding)) return false;
+        else if (!HRAPL_Pad(' ', padding)) return false;
         if (extra_digits && !number.empty() && number.front() == '-') {
-            if (!STEE_Append("-")) return false;
+            if (!HRAPL_Append("-")) return false;
             number.remove_prefix(1);
         }
-        return STEE_Pad('0', extra_digits) && STEE_Append(number);
+        return HRAPL_Pad('0', extra_digits) && HRAPL_Append(number);
     }
 
-    bool STEE_Publish(bool newline) {
-        if (newline && !STEE_Append("\n")) return false;
+    bool HRAPL_Publish(bool newline) {
+        if (newline && !HRAPL_Append("\n")) return false;
         return std::fwrite(bytes_, 1, size_, stdout) == size_ && std::fflush(stdout) == 0;
     }
 
 private:
-    static std::size_t STEE_Shortage(std::size_t width, std::size_t length) {
+    static std::size_t HRAPL_Shortage(std::size_t width, std::size_t length) {
         return width > length ? width - length : 0;
     }
 
-    bool STEE_Pad(char value, std::size_t count) {
+    bool HRAPL_Pad(char value, std::size_t count) {
         if (count > capacity_ - size_) return false;
         std::fill_n(bytes_ + size_, count, value);
         size_ += count;

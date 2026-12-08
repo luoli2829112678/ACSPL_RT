@@ -34,7 +34,7 @@ struct Function {
     bool integer_result = false;
     bool axis_variable = false;
 };
-const Function* STEE_FindFunction(std::string_view name);
+const Function* HRAPL_FindFunction(std::string_view name);
 struct StringComparison;
 struct ArrayCall {
     array_ops::Operation operation = array_ops::Operation::size;
@@ -73,7 +73,7 @@ struct AxisCommand {
     ACSPLAxisHandler handler;
     const char* external_symbol;
 };
-constexpr std::uint32_t STEE_AxisSwitch(char option) {
+constexpr std::uint32_t HRAPL_AxisSwitch(char option) {
     return option == '2' ? ACSPLAxisSwitchBptp2 : std::uint32_t{1} << (option - 'A');
 }
 enum class Kind {
@@ -147,10 +147,10 @@ struct Variable {
     bool fast_local = false;
     std::optional<std::size_t> fast_reference{};
 };
-inline std::size_t STEE_MotionArrayRows(const Variable& array) {
+inline std::size_t HRAPL_MotionArrayRows(const Variable& array) {
     return array.dimensions.size() == 1 ? 1 : array.dimensions[0];
 }
-inline bool STEE_MPointRowsForAxes(std::size_t rows, std::size_t axes) {
+inline bool HRAPL_MPointRowsForAxes(std::size_t rows, std::size_t axes) {
     return rows == axes || rows == axes + 1 || rows == 2 * axes || rows == 2 * axes + 1;
 }
 struct Constant {
@@ -197,19 +197,19 @@ struct Program {
     std::size_t fast_reference_cells = 0;
     std::optional<std::size_t> active_fast_function;
     std::map<std::string, std::size_t, std::less<>> fast_scope;
-    std::size_t STEE_Slot(std::string_view name) const;
-    const Variable* STEE_FindVariable(std::string_view name) const;
+    std::size_t HRAPL_Slot(std::string_view name) const;
+    const Variable* HRAPL_FindVariable(std::string_view name) const;
 };
 
-std::string STEE_Uppercase(std::string_view text);
-Program STEE_Compile(std::string_view source, std::size_t token_limit = 128);
-void STEE_EmitNative(const Program& program, const std::filesystem::path& output);
-double STEE_ParseNumber(std::string_view text);
-double STEE_ConvertValue(double value, bool integer);
-double STEE_EvaluateConstantExpression(const std::vector<Operand>& expr);
-std::size_t STEE_ArrayCopyCapacity(const Program& program);
-std::string STEE_ReadFile(const std::filesystem::path& path);
-std::uint64_t STEE_MonotonicNs();
+std::string HRAPL_Uppercase(std::string_view text);
+Program HRAPL_Compile(std::string_view source, std::size_t token_limit = 128);
+void HRAPL_EmitNative(const Program& program, const std::filesystem::path& output);
+double HRAPL_ParseNumber(std::string_view text);
+double HRAPL_ConvertValue(double value, bool integer);
+double HRAPL_EvaluateConstantExpression(const std::vector<Operand>& expr);
+std::size_t HRAPL_ArrayCopyCapacity(const Program& program);
+std::string HRAPL_ReadFile(const std::filesystem::path& path);
+std::uint64_t HRAPL_MonotonicNs();
 
 enum class Status { running, waiting, done, fault };
 
@@ -218,18 +218,18 @@ public:
     using Clock = std::uint64_t (*)();
     explicit Machine(const Program& program, Clock clock = nullptr,
                      std::optional<std::uint64_t> epoch = std::nullopt);
-    void STEE_Restart() noexcept;
-    Status STEE_Step();
-    bool STEE_PrepareTick(bool run_main, bool scan_autoroutines = true);
-    Status STEE_StepPrepared(const BufferScheduler& scheduler = {});
-    void STEE_Halt() noexcept;
-    bool STEE_AutoroutineActive() const noexcept { return interrupted_.has_value(); }
-    std::uint64_t STEE_RemainingDelayNs() const;
-    bool STEE_TimedWaiting() const { return wait_duration_ns_ != 0; }
-    void STEE_Set(std::string_view name, double value);
-    double STEE_Get(std::string_view name) const;
-    std::string STEE_GetString(const Variable& variable) const;
-    std::shared_ptr<std::vector<double>>& STEE_GlobalStorage(const Variable& variable);
+    void HRAPL_Restart() noexcept;
+    Status HRAPL_Step();
+    bool HRAPL_PrepareTick(bool run_main, bool scan_autoroutines = true);
+    Status HRAPL_StepPrepared(const BufferScheduler& scheduler = {});
+    void HRAPL_Halt() noexcept;
+    bool HRAPL_AutoroutineActive() const noexcept { return interrupted_.has_value(); }
+    std::uint64_t HRAPL_RemainingDelayNs() const;
+    bool HRAPL_TimedWaiting() const { return wait_duration_ns_ != 0; }
+    void HRAPL_Set(std::string_view name, double value);
+    double HRAPL_Get(std::string_view name) const;
+    std::string HRAPL_GetString(const Variable& variable) const;
+    std::shared_ptr<std::vector<double>>& HRAPL_GlobalStorage(const Variable& variable);
 
     const Program& program;
     std::vector<double> variables;
@@ -247,21 +247,21 @@ public:
     std::string fault;
 
 private:
-    friend double STEE_EvaluateConstantExpression(const std::vector<Operand>& expr);
-    Status STEE_Advance(std::size_t next, std::size_t next_command = 0);
-    Status STEE_Fail(std::string_view message);
-    bool STEE_Delay(const std::vector<Operand>& expr, std::string_view instruction);
-    BufferFlow STEE_ControlBuffer(const Command& command, const BufferScheduler& scheduler);
-    double STEE_Evaluate(const std::vector<Operand>& expr);
-    double STEE_EvaluateFast(const FastFunction& function, const double* arguments,
+    friend double HRAPL_EvaluateConstantExpression(const std::vector<Operand>& expr);
+    Status HRAPL_Advance(std::size_t next, std::size_t next_command = 0);
+    Status HRAPL_Fail(std::string_view message);
+    bool HRAPL_Delay(const std::vector<Operand>& expr, std::string_view instruction);
+    BufferFlow HRAPL_ControlBuffer(const Command& command, const BufferScheduler& scheduler);
+    double HRAPL_Evaluate(const std::vector<Operand>& expr);
+    double HRAPL_EvaluateFast(const FastFunction& function, const double* arguments,
                          const std::vector<std::size_t>* references);
-    array_ops::Array STEE_ArrayView(const Variable& variable);
-    bool STEE_EvaluateMatrix(const Command& instruction);
-    bool STEE_EvaluateDisplay(const DisplayInstruction& instruction);
-    const double* STEE_VariableStorage(const Variable& variable) const;
-    double* STEE_VariableStorage(const Variable& variable);
+    array_ops::Array HRAPL_ArrayView(const Variable& variable);
+    bool HRAPL_EvaluateMatrix(const Command& instruction);
+    bool HRAPL_EvaluateDisplay(const DisplayInstruction& instruction);
+    const double* HRAPL_VariableStorage(const Variable& variable) const;
+    double* HRAPL_VariableStorage(const Variable& variable);
     std::vector<std::shared_ptr<std::vector<double>>> globals_;
-    StringValue STEE_EvaluateString(const StringExpression& expr);
+    StringValue HRAPL_EvaluateString(const StringExpression& expr);
     std::vector<double> stack_;
     std::vector<double*> fast_references_;
     std::size_t fast_fault_line_ = 0;

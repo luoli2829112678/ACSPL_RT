@@ -38,7 +38,7 @@ constexpr Function functions[] = {
     ACSPL_FUNCTION(TAN, 1, std::tan(args[0]))
     ACSPL_FUNCTION(SQUARE, 1, args[0] * args[0])
     ACSPL_FUNCTION(MAX2, 2, args[0] > args[1] ? args[0] : args[1])
-    ACSPL_EXTERNAL_FUNCTION(ENABLE, 1, STEE_InvokeEnable)
+    ACSPL_EXTERNAL_FUNCTION(ENABLE, 1, HRAPL_InvokeEnable)
 #include "functions.def"
 #undef ACSPL_EXTERNAL_AXIS_VARIABLE
 #undef ACSPL_EXTERNAL_FUNCTION
@@ -46,7 +46,7 @@ constexpr Function functions[] = {
 };
 } // namespace
 
-const Function* STEE_FindFunction(std::string_view name) {
+const Function* HRAPL_FindFunction(std::string_view name) {
     for (const auto& function : functions) {
         if (name == function.name) return &function;
     }
