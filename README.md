@@ -18,7 +18,7 @@
 | 单步 | `HRAPL_StepBuffer(id)` 对应 `#XS`。停止时定位首行，挂起时请求下一周期执行 |
 | 设置和查询断点 | `HRAPL_SetBreakpoint(id, line)`、`HRAPL_ClearBreakpoint(id, line)`、`HRAPL_GetBreakpoints(id)`、`HRAPL_GetBreakpointPosition(id)` |
 | 查询状态、PST 和最近执行行 | `HRAPL_GetStatus(id)`、`HRAPL_GetProgramState(id)`、`HRAPL_GetSourceLine(id)` |
-| 查询等待和运行故障 | `HRAPL_IsWaiting(id)`、`HRAPL_IsTimedWaiting(id)`、`HRAPL_GetFault(id)` |
+| 查询等待和编译或运行故障 | `HRAPL_IsWaiting(id)`、`HRAPL_IsTimedWaiting(id)`、`HRAPL_GetFault(id)` |
 | 读写变量 | `HRAPL_GetVariableValue(id, name)`、`HRAPL_SetVariableValue(id, name, value)` |
 | 清零已停止的 Buffer 的局部变量 | `HRAPL_ClearBufferVariables(id)` |
 | 停止或停止并取消编译 | `HRAPL_StopBuffer(id)` 对应 `#S`，`HRAPL_ResetBuffer(id)` 对应 `#SR` |
@@ -35,6 +35,8 @@
 宿主串行调用接口，每个周期都可调用 `RT(id)`。未注册的编号按未编译处理。未编译和挂起状态下，`RT` 保持执行位置，返回空运动请求和零次中断。已编译且空闲的 Buffer 可以触发已启用的 `ON` 自动例程。等待 `TILL` 或 `WAIT` 时 Buffer 保持 `running`，条件满足或计时到期时继续。未启动的 Buffer 第一次单步会按需编译、定位首行并挂起。之后每次单步执行一个周期，执行后再次挂起。如果当前行跨周期等待，可通过后续单步继续推进该行。
 
 `STOP`、`HRAPL_StopBuffer` 和运行故障都使 Buffer 回到 `compiled`，并保留局部变量。运行错误通过 `HRAPL_GetFault(id)` 查询。再次启动已编译的 Buffer 会从首个执行单元开始。`HRAPL_ResetBuffer` 保留源码并释放编译结果及局部变量。`HRAPL_StartBuffer`、`HRAPL_DebugBuffer` 和 `HRAPL_StepBuffer` 可按需编译。
+
+调用 `HRAPL_CompileBuffer` 或 `HRAPL_CompileProject` 后，使用 `HRAPL_GetFault(id)` 检查该 Buffer 的编译结果。编译失败时接口直接返回，故障消息包含 Buffer 编号、脚本路径、可用的源码行号和原因。批量编译在所有 Buffer 编译并链接成功后统一替换旧结果。按需编译失败时，Buffer 保持 `not_compiled`。
 
 按 SPiiPlus 3.14 模拟器的行为，Buffer 首次通过 `#X` 运行时忽略已设置的断点。执行 `#XD` 后，该 Buffer 的断点保持启用，后续 `#X` 也会在断点处挂起。`#S` 和 `#SR` 保留此设置。
 

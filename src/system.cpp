@@ -2,6 +2,7 @@
 #include "engine.hpp"
 
 #include <algorithm>
+#include <exception>
 #include <filesystem>
 #include <map>
 #include <set>
@@ -29,6 +30,7 @@ struct ACSPL::Impl {
         bool skip_breakpoint = false;
         std::string path;
         std::string source;
+        std::string compile_fault;
         std::unique_ptr<Execution> execution;
         std::set<std::size_t> breakpoints;
 
@@ -106,17 +108,16 @@ struct ACSPL::Impl {
         }
     }
 
-    std::unique_ptr<Execution> HRAPL_Compile(BufferId id, const Buffer& buffer) const {
-        try {
-            return std::make_unique<Execution>(acspl::HRAPL_Compile(buffer.source, max_line_tokens), clock, epoch);
-        } catch (const std::runtime_error& error) {
-            throw std::runtime_error("Buffer " + std::to_string(id) + " (" + buffer.path
-                                     + "): " + error.what());
-        }
+    static void HRAPL_RecordCompileFault(BufferId id, Buffer& buffer, const std::exception& error) {
+        buffer.compile_fault = "Buffer " + std::to_string(id) + " (" + buffer.path + "): " + error.what();
+    }
+
+    std::unique_ptr<Execution> HRAPL_Compile(const Buffer& buffer) const {
+        return std::make_unique<Execution>(acspl::HRAPL_Compile(buffer.source, max_line_tokens), clock, epoch);
     }
 
     std::unique_ptr<Execution> HRAPL_CompileAndLink(BufferId id, const Buffer& buffer) const {
-        auto execution = HRAPL_Compile(id, buffer);
+        auto execution = HRAPL_Compile(buffer);
         Globals globals;
         for (const auto& [other_id, other] : buffers) {
             if (other_id == id || !other.execution) continue;
@@ -126,11 +127,25 @@ struct ACSPL::Impl {
         return execution;
     }
 
+    bool HRAPL_TryCompileBuffer(BufferId id, Buffer& buffer) {
+        compile_request_fault.reset();
+        try {
+            buffer.HRAPL_RequireStopped();
+            buffer.execution = HRAPL_CompileAndLink(id, buffer);
+            buffer.compile_fault.clear();
+            return true;
+        } catch (const std::exception& error) {
+            HRAPL_RecordCompileFault(id, buffer, error);
+            return false;
+        }
+    }
+
     void HRAPL_Start(BufferId id, RunMode mode, bool debug = false) {
         auto& selected = HRAPL_Buffer(id);
         selected.HRAPL_RequireEnabled();
         if (selected.HRAPL_Status() == Status::running) throw std::logic_error("buffer is already running");
-        if (!selected.execution) selected.execution = HRAPL_CompileAndLink(id, selected);
+        if (!selected.execution && !HRAPL_TryCompileBuffer(id, selected)) return;
+        selected.compile_fault.clear();
         if (selected.mode == RunMode::stopped && !selected.execution->machine.HRAPL_AutoroutineActive()) {
             selected.execution->machine.HRAPL_Restart();
             if (mode == RunMode::step) {
@@ -223,6 +238,11 @@ struct ACSPL::Impl {
     Clock clock = nullptr;
     std::uint64_t epoch = acspl::HRAPL_MonotonicNs();
     std::map<BufferId, Buffer> buffers;
+    struct CompileRequestFault {
+        std::optional<BufferId> buffer;
+        std::string message;
+    };
+    std::optional<CompileRequestFault> compile_request_fault;
 };
 
 ACSPL::ACSPL() : impl_(std::make_unique<Impl>()) {}
@@ -231,6 +251,7 @@ ACSPL::~ACSPL() = default;
 void ACSPL::HRAPL_Initialize(std::size_t max_line_tokens, Clock clock) {
     if (!max_line_tokens) throw std::invalid_argument("token limit must be positive");
     impl_->buffers.clear();
+    impl_->compile_request_fault.reset();
     impl_->max_line_tokens = max_line_tokens;
     impl_->clock = clock;
     impl_->epoch = clock ? clock() : acspl::HRAPL_MonotonicNs();
@@ -246,24 +267,46 @@ void ACSPL::HRAPL_AddBuffer(BufferId id, const std::string& path) {
 }
 
 void ACSPL::HRAPL_CompileBuffer(BufferId id) {
-    auto& buffer = impl_->HRAPL_Buffer(id);
-    buffer.HRAPL_RequireStopped();
-    buffer.execution = impl_->HRAPL_CompileAndLink(id, buffer);
+    const auto buffer = impl_->buffers.find(id);
+    if (buffer == impl_->buffers.end()) {
+        impl_->compile_request_fault = Impl::CompileRequestFault{id,
+            "unknown buffer: " + std::to_string(id)};
+        return;
+    }
+    impl_->HRAPL_TryCompileBuffer(id, buffer->second);
 }
 
 void ACSPL::HRAPL_CompileProject() {
-    if (impl_->buffers.empty()) throw std::logic_error("add a buffer file first");
-    for (const auto& entry : impl_->buffers) entry.second.HRAPL_RequireStopped();
-
-    std::vector<std::pair<Impl::Buffer*, std::unique_ptr<Impl::Execution>>> compiled;
-    Impl::Globals globals;
-    compiled.reserve(impl_->buffers.size());
-    for (auto& [id, buffer] : impl_->buffers) {
-        auto execution = impl_->HRAPL_Compile(id, buffer);
-        Impl::HRAPL_LinkGlobals(*execution, globals);
-        compiled.emplace_back(&buffer, std::move(execution));
+    impl_->compile_request_fault.reset();
+    if (impl_->buffers.empty()) {
+        impl_->compile_request_fault = Impl::CompileRequestFault{std::nullopt, "add a buffer file first"};
+        return;
     }
-    for (auto& [buffer, execution] : compiled) buffer->execution = std::move(execution);
+    auto current = impl_->buffers.end();
+    try {
+        for (current = impl_->buffers.begin(); current != impl_->buffers.end(); ++current)
+            current->second.HRAPL_RequireStopped();
+
+        std::vector<std::pair<Impl::Buffer*, std::unique_ptr<Impl::Execution>>> compiled;
+        Impl::Globals globals;
+        compiled.reserve(impl_->buffers.size());
+        for (current = impl_->buffers.begin(); current != impl_->buffers.end(); ++current) {
+            auto& buffer = current->second;
+            auto execution = impl_->HRAPL_Compile(buffer);
+            Impl::HRAPL_LinkGlobals(*execution, globals);
+            compiled.emplace_back(&buffer, std::move(execution));
+        }
+        for (auto& [buffer, execution] : compiled) {
+            buffer->execution = std::move(execution);
+            buffer->compile_fault.clear();
+        }
+    } catch (const std::exception& error) {
+        if (current != impl_->buffers.end()) {
+            Impl::HRAPL_RecordCompileFault(current->first, current->second, error);
+        } else {
+            impl_->compile_request_fault = Impl::CompileRequestFault{std::nullopt, error.what()};
+        }
+    }
 }
 
 void ACSPL::HRAPL_EnableBuffer(BufferId id) {
@@ -400,7 +443,12 @@ std::size_t ACSPL::HRAPL_GetSourceLine(BufferId id) const {
 }
 
 std::string ACSPL::HRAPL_GetFault(BufferId id) const {
-    const auto& buffer = impl_->HRAPL_Buffer(id);
+    const auto& request = impl_->compile_request_fault;
+    if (request && (!request->buffer || *request->buffer == id)) return request->message;
+    const auto entry = impl_->buffers.find(id);
+    if (entry == impl_->buffers.end()) return {};
+    const auto& buffer = entry->second;
+    if (!buffer.compile_fault.empty()) return buffer.compile_fault;
     if (!buffer.execution || buffer.execution->machine.status != acspl::Status::fault) return {};
     const auto& machine = buffer.execution->machine;
     return "line " + std::to_string(machine.source_line) + ": " + machine.fault;
@@ -430,4 +478,5 @@ void ACSPL::HRAPL_ResetBuffer(BufferId id) {
     auto& buffer = impl_->HRAPL_Buffer(id);
     buffer.HRAPL_Stop();
     buffer.execution.reset();
+    buffer.compile_fault.clear();
 }

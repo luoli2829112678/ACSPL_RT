@@ -57,10 +57,10 @@ public:
     void HRAPL_Initialize(std::size_t max_line_tokens = 128, Clock clock = nullptr);
     /// 通过 UTF-8 路径读取文件快照并新增未编译的 Buffer。编号不得重复，读取失败时不添加。
     void HRAPL_AddBuffer(BufferId id, const std::string& path);
-    /// 编译指定 Buffer（#C）。
+    /// 编译指定 Buffer（#C）。失败时保留原编译结果，原因通过 HRAPL_GetFault(id) 查询。
     void HRAPL_CompileBuffer(BufferId id);
     /// 停止各 Buffer 后调用，统一检查并编译全部已添加的 Buffer。
-    /// 全部成功后才替换编译结果并复位各 Buffer。失败时抛出异常并保留原有状态。
+    /// 全部成功后才替换编译结果。失败时保留原有状态，原因通过 HRAPL_GetFault(id) 查询。
     void HRAPL_CompileProject();
 
     /// 打开宿主的执行许可。新增 Buffer 默认允许执行。
@@ -104,7 +104,8 @@ public:
     bool HRAPL_IsTimedWaiting(BufferId id) const;
     /// 返回最近执行的源码行号，尚未执行时返回 0。
     std::size_t HRAPL_GetSourceLine(BufferId id) const;
-    /// 返回故障行号和原因。无故障时返回空字符串。
+    /// 返回编译或运行故障的行号和原因。编译成功、启动已有程序或重置 Buffer 后清除编译故障。
+    /// 无故障时返回空字符串。没有 Buffer 关联的工程编译错误可用任一编号查询。
     std::string HRAPL_GetFault(BufferId id) const;
 
     /// 读取已声明变量。变量名大小写不敏感。

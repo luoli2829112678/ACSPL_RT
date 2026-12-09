@@ -51,6 +51,10 @@ int main(int argc, char** argv)
         controller.HRAPL_Initialize(max_line_tokens);
         controller.HRAPL_AddBuffer(buffer, HRAPL_DEMO_SCRIPT);
         controller.HRAPL_CompileProject();
+        if (const auto fault = controller.HRAPL_GetFault(buffer); !fault.empty()) {
+            std::cerr << fault << '\n';
+            return 1;
+        }
         controller.HRAPL_StartBuffer(buffer);
 
         // 每次 RT 执行一个周期。默认轴控入口只打印请求。

@@ -33,3 +33,4 @@ add_executable(HRAPL_Test examples/main.cpp)
 target_link_libraries(HRAPL_Test PRIVATE ACSPL::ACSPL)
 target_include_directories(HRAPL_Test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_definitions(HRAPL_Test PRIVATE HRAPL_DEMO_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/examples/axis_motion.pro")
+
