@@ -2,6 +2,8 @@
 
 独立实现的 ACSPL+ 风格实时语言子集。编译器、模拟执行器、调试器和总线 Demo 均使用 C++17。主机工具把脚本编译为带源码行号的内部指令，供模拟和调试使用，也可以生成可交叉编译的 C++17 状态机。生成的头文件公开 C ABI。项目无需 Python、ACS SDK 或 STExecEngine。
 
+[HRAPL 使用手册](docs/HRAPL使用手册.md)逐项列出宿主接口、脚本语法、函数和轴控桥接，并附调用示例。
+
 ## C++ 类接口
 
 项目提供公开头文件 `include/ACSPL.hpp` 和 CMake 目标 `ACSPL::ACSPL`。应用添加本项目为子目录后，链接该目标并包含 `ACSPL.hpp`。

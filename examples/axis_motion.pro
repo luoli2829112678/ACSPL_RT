@@ -1,5 +1,6 @@
-REAL actual_pos, reference_pos,aaa
-aaa = aaa+1;aaa = aaa+1;aaa = aaa+1;aaa = aaa+1;aaa = aaa+1;aaa = aaa+1;aaa = aaa+1;aaa = aaa+1;aaa = aaa+1;aaa = aaa+1;aaa = aaa+1;aaa = aaa+1;aaa = aaa+1;aaa = aaa+1;aaa = aaa+1;aaa = aaa+1;aaa = aaa+1;aaa = aaa+1;aaa = aaa+1;aaa = aaa+1;aaa = aaa+1;aaa = aaa+1;aaa = aaa+1;aaa = aaa+1;aaa = aaa+1;aaa = aaa+1;aaa = aaa+1;aaa = aaa+1;aaa = aaa+1;aaa = aaa+1;
+REAL actual_pos, reference_pos,aaa,bbb
+aaa = aaa+1;aaa = aaa+1;aaa = aaa+1;
+bbb = SIN(60 * 3.141592653589793 / 180)
 actual_pos = FPOS(0)
 reference_pos = RPOS(0)
 ! 使能 0 号轴，比较相对 PTP 和带或不带指定速度的 SPTP。
