@@ -12,6 +12,7 @@
 |---|---|
 | 初始化并清空全部 Buffer | `HRAPL_Initialize(max_line_tokens = 128, clock = nullptr)` |
 | 添加 Buffer 并读取文件 | `HRAPL_AddBuffer(id, path)`，路径为 UTF-8 编码的 `std::string` |
+| 公共声明 | `HRAPL_AddDBuffer(path)` 在编译前载入一份声明文件，`HRAPL_DeclareGlobal("GLOBAL INT count")` 由宿主登记内存持久变量 |
 | 编译 | `HRAPL_CompileBuffer(id)` 对应 `#C`，`HRAPL_CompileProject()` 批量编译 |
 | 启动或恢复运行 | `HRAPL_StartBuffer(id)` 对应 `#X`，沿用 Buffer 的调试设置 |
 | 启动或恢复调试运行 | `HRAPL_DebugBuffer(id)` 对应 `#XD`，命中断点时挂起 |
@@ -112,12 +113,13 @@ clock_ns 应由宿主提供，使用实时线程可调用的单调纳秒时钟�
 | 合并多行 | `BLOCK` 和对应的 `END` 各占一行，块内语句属于同一执行单元 |
 | 控制流 | `IF / ELSEIF / ELSE / END`、行内 `IF 条件 指令; END`、`WHILE / END`、`LOOP / END`、`SWITCH / CASE / DEFAULT / END` |
 | 子程序与跳转 | `label:`、`CALL label`、`RET`、`GOTO label`，目标限同一 Buffer |
-| 脚本函数 | Buffer 内的 `INT/REAL/VOID FASTCALL`，支持数值标量传值、同类型标量变量的 `REF`、局部变量、`IF` 和 `RET` |
+| 脚本函数 | 普通 `INT/REAL/VOID` 函数可跨周期执行、等待、嵌套调用并传入结构体。支持成员方法、同类型标量 `REF` 和单周期 `FASTCALL` |
 | 等待和停止 | `TILL 条件[, 超时毫秒]`、`WAIT 毫秒表达式`、`STOP` |
 | 自动例程 | `ON 条件` 到 `RET`，条件从假变真时进入例程 |
 | Buffer 调度 | C++ 项目脚本支持 `START`、`STOP`、`STOPALL`、`PAUSE`、`RESUME`、`ENABLEON`、`DISABLEON` |
 | 数值函数 | `ABS`、`ACOS`、`ASIN`、`ATAN`、`ATAN2`、`CEIL`、`COS`、`EXP`、`FLOOR`、`HYPOT`、`LDEXP`、`LOG`、`LOG10`、`POW`、`ROUND`、`SIGN`、`SIN`、`SQRT`、`TAN` |
 | 系统变量 | `TIME` 以毫秒为单位。轴状态和位置等读取示例为 `AST(0).#MOVE`、`MST(0).#ENABLED`、`FPOS0`，宿主占位返回 0 |
+| Buffer 与设备变量 | C++ 工程中 `PST(id).#RUN` 读取真实程序状态。MFLAGS、VEL、ACC、DEC、JERK、KDEC、IN、OUT、CTIME 由 `functions/system_variables.cpp` 占位，写入只打印，读取默认 0，CTIME 默认 1 ms |
 | 宿主事件 | `INTERRUPT`，通过本周期结果向宿主交付次数 |
 | 轴指令 | `AXISDEF X = 0`、`ENABLE X`、`ENABLE (0,1)`、`FCLEAR ALL`、`HOME/e X, 34`、`PTP/r/v 2, 7, 20`、`JOG/v (0,1), 20, -+`，其余入口见 `functions/axis_commands.def` |
 
@@ -172,8 +174,15 @@ END
 
 表达式按 binary64 运算，比较返回 0 或 1。脚本 INT 赋值取最近整数并检查 int32 范围。除零、非有限结果或整数越界会锁存数值故障，已执行的赋值保留。编译错误报告源码行号。
 
-兼容范围仍有缺项，包括 D-Buffer 持久化、普通跨周期脚本函数、结构体方法、数组形参、FASTCALL 函数体内循环、控制器专用外设，以及部分带段缓冲区的运动选项。
+D-Buffer 的 `GLOBAL STATIC` 和宿主登记的全局变量在同一对象中跨重编译保留，重新初始化或进程结束后清除。暂未接入控制器闪存及终端协议。普通函数不支持递归、重入和独立数组形参，FASTCALL 函数体不支持循环。部分带段缓冲区的运动选项仍未实现。
 
 ## 文件
 
-`src/` 包含编译器、主机运行时和 CLI。`templates/` 提供原生运行时骨架。`examples/` 包含唯一的轴使能和运动脚本以及 C++ 调用示例。
+`src/` 包含编译器、主机运行时和 CLI。`templates/` 提供原生运行时骨架。参见[完整使用手册](docs/HRAPL使用手册.md)、[公共声明](examples/shared.dbuf)、[结构体与函数](examples/routines.pro)和[项目回归测试](tests/project.cpp)。
+
+```sh
+./build/HRAPL_Test run examples/producer.pro --dbuffer examples/shared.dbuf
+./build/HRAPL_Test run examples/routines.pro
+./build/HRAPL_Test run examples/system_variables.pro
+ctest --test-dir build --output-on-failure
+```

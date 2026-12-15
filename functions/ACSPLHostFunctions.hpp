@@ -8,6 +8,46 @@
 #define DEBUG_API 1
 #endif
 
+// 系统变量桥接。非法参数返回 NaN，RT 将其转为脚本故障。
+/// 校验脚本写位选择器 args[0]，返回 0..31 的整数位号。
+extern "C" double HRAPL_CheckSystemBit(const double* args) noexcept;
+/// 读取Buffer 状态字（独立代码占位）。args[0] 为Buffer 编号，默认返回 0。
+extern "C" double HRAPL_ReadPST(const double* args) noexcept;
+/// 读取电机配置位。args[0] 为轴号，默认返回 0。
+extern "C" double HRAPL_ReadMFLAGS(const double* args) noexcept;
+/// 请求写入电机配置位。args 为 [轴号, 位号或 -1 表示整字, 值]，仅打印，成功返回 0。
+extern "C" double HRAPL_WriteMFLAGS(const double* args) noexcept;
+/// 读取速度。args[0] 为轴号，默认返回 0。
+extern "C" double HRAPL_ReadVEL(const double* args) noexcept;
+/// 请求写入速度。args 为 [轴号, -1, 值]，仅打印，成功返回 0。
+extern "C" double HRAPL_WriteVEL(const double* args) noexcept;
+/// 读取加速度。args[0] 为轴号，默认返回 0。
+extern "C" double HRAPL_ReadACC(const double* args) noexcept;
+/// 请求写入加速度。args 为 [轴号, -1, 值]，仅打印，成功返回 0。
+extern "C" double HRAPL_WriteACC(const double* args) noexcept;
+/// 读取减速度。args[0] 为轴号，默认返回 0。
+extern "C" double HRAPL_ReadDEC(const double* args) noexcept;
+/// 请求写入减速度。args 为 [轴号, -1, 值]，仅打印，成功返回 0。
+extern "C" double HRAPL_WriteDEC(const double* args) noexcept;
+/// 读取加加速度。args[0] 为轴号，默认返回 0。
+extern "C" double HRAPL_ReadJERK(const double* args) noexcept;
+/// 请求写入加加速度。args 为 [轴号, -1, 值]，仅打印，成功返回 0。
+extern "C" double HRAPL_WriteJERK(const double* args) noexcept;
+/// 读取快速减速度。args[0] 为轴号，默认返回 0。
+extern "C" double HRAPL_ReadKDEC(const double* args) noexcept;
+/// 请求写入快速减速度。args 为 [轴号, -1, 值]，仅打印，成功返回 0。
+extern "C" double HRAPL_WriteKDEC(const double* args) noexcept;
+/// 读取数字输入字。args[0] 为端口号，默认返回 0。
+extern "C" double HRAPL_ReadIN(const double* args) noexcept;
+/// 读取数字输出字。args[0] 为端口号，默认返回 0。
+extern "C" double HRAPL_ReadOUT(const double* args) noexcept;
+/// 请求写入数字输出字。args 为 [端口号, 位号或 -1 表示整字, 值]，仅打印，成功返回 0。
+extern "C" double HRAPL_WriteOUT(const double* args) noexcept;
+/// 读取控制周期（毫秒）。args 为空，默认返回 1。
+extern "C" double HRAPL_ReadCTIME(const double* args) noexcept;
+/// 请求写入控制周期（毫秒）。args 为 [0, -1, 值]，仅打印，成功返回 0。
+extern "C" double HRAPL_WriteCTIME(const double* args) noexcept;
+
 /// FUNdemo1() 不接收输入，args 为 nullptr，返回 10。
 extern "C" double HRAPL_FunDemo1(const double* args) noexcept;
 

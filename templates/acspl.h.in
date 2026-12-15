@@ -57,7 +57,8 @@ typedef struct {
     struct {
         uint32_t pc; /* 返回时的执行单元。 */
         uint32_t command; /* 返回时在执行单元内的命令索引。 */
-    } returns[@CALL_DEPTH@];
+@ROUTINE_FRAME@    } returns[@CALL_DEPTH@];
+@ROUTINE_BINDINGS@
 @LOOP_STORAGE@@AUTOROUTINE_STORAGE@@MATRIX_STORAGE@@DISPLAY_STORAGE@} ACSPL_Context;
 /* 初始化或复位上下文。budget_ns 非零时必须提供时钟。 */
 void ACSPL_Init(ACSPL_Context *c, ACSPL_Clock clock_ns, uint64_t budget_ns);

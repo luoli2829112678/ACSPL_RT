@@ -85,6 +85,23 @@ struct ACSPL::Impl {
         std::shared_ptr<std::vector<double>> cells;
     };
     using Globals = std::map<std::string, Global>;
+    std::string d_path, declarations, terminal;
+    using Retained = std::map<std::string, std::shared_ptr<std::vector<double>>>;
+    Retained retained;
+
+    // Store cells only, never pointers into a discarded Program. Publish after successful linking.
+    static void HRAPL_Retain(Execution& e, Retained& cells) {
+        for (const auto& v : e.program.variables) {
+            if (!v.persistent) continue;
+            auto& storage = e.machine.HRAPL_GlobalStorage(v);
+            const auto [item, added] = cells.emplace(v.name, storage);
+            if (!added) {
+                if (storage->size() != item->second->size())
+                    throw std::runtime_error("incompatible STATIC declaration: " + v.name);
+                storage = item->second;
+            }
+        }
+    }
 
     static void HRAPL_LinkGlobals(Execution& execution, Globals& globals) {
         for (const auto& [name, constant] : execution.program.constants) {
@@ -113,10 +130,11 @@ struct ACSPL::Impl {
     }
 
     std::unique_ptr<Execution> HRAPL_Compile(const Buffer& buffer) const {
-        return std::make_unique<Execution>(acspl::HRAPL_Compile(buffer.source, max_line_tokens), clock, epoch);
+        return std::make_unique<Execution>(acspl::HRAPL_Compile(buffer.source, max_line_tokens,
+            declarations + terminal), clock, epoch);
     }
 
-    std::unique_ptr<Execution> HRAPL_CompileAndLink(BufferId id, const Buffer& buffer) const {
+    std::unique_ptr<Execution> HRAPL_CompileAndLink(BufferId id, const Buffer& buffer) {
         auto execution = HRAPL_Compile(buffer);
         Globals globals;
         for (const auto& [other_id, other] : buffers) {
@@ -124,6 +142,9 @@ struct ACSPL::Impl {
             HRAPL_LinkGlobals(*other.execution, globals);
         }
         HRAPL_LinkGlobals(*execution, globals);
+        auto pending = retained;
+        HRAPL_Retain(*execution, pending);
+        retained.swap(pending);
         return execution;
     }
 
@@ -169,11 +190,12 @@ struct ACSPL::Impl {
                 throw std::runtime_error("START label does not exist in target buffer: " + instruction.label);
             pc = label->second;
         } else {
-            const auto line = std::lower_bound(program.lines.begin(), program.lines.end(), instruction.line,
+            const auto line = std::lower_bound(program.lines.begin() + program.entry, program.lines.end(), instruction.line,
                 [](const acspl::Line& entry, std::size_t number) { return entry.number < number; });
             if (line == program.lines.end()) throw std::runtime_error("START line is outside the target program");
             pc = static_cast<std::size_t>(line - program.lines.begin());
         }
+        if (program.lines[pc].function_body) throw std::runtime_error("START cannot enter a function body");
         auto& machine = target.execution->machine;
         machine.HRAPL_Restart();
         // /s simulates G-Code only. ACSPL+ statements execute from the beginning.
@@ -251,6 +273,10 @@ ACSPL::~ACSPL() = default;
 void ACSPL::HRAPL_Initialize(std::size_t max_line_tokens, Clock clock) {
     if (!max_line_tokens) throw std::invalid_argument("token limit must be positive");
     impl_->buffers.clear();
+    impl_->retained.clear();
+    impl_->d_path.clear();
+    impl_->declarations.clear();
+    impl_->terminal.clear();
     impl_->compile_request_fault.reset();
     impl_->max_line_tokens = max_line_tokens;
     impl_->clock = clock;
@@ -266,6 +292,26 @@ void ACSPL::HRAPL_AddBuffer(BufferId id, const std::string& path) {
     impl_->buffers.emplace(id, std::move(buffer));
 }
 
+void ACSPL::HRAPL_AddDBuffer(const std::string& path) {
+    if (!impl_->d_path.empty()) throw std::invalid_argument("D-Buffer already exists");
+    for (const auto& item : impl_->buffers)
+        if (item.second.execution) throw std::logic_error("add D-Buffer before compiling the project");
+    auto source = acspl::HRAPL_ReadFile(std::filesystem::u8path(path));
+    impl_->d_path = path;
+    impl_->declarations = std::move(source);
+}
+
+void ACSPL::HRAPL_DeclareGlobal(const std::string& declaration) {
+    const auto first = declaration.find_first_not_of(" \t");
+    if (first == std::string::npos || declaration.find_first_of("\r\n") != std::string::npos
+        || acspl::HRAPL_Uppercase(declaration.substr(first, 6)) != "GLOBAL"
+        || declaration.find_first_of(" \t", first + 6) != first + 6)
+        throw std::invalid_argument("expected one GLOBAL declaration");
+    auto pending = impl_->terminal + "\nGLOBAL STATIC" + declaration.substr(first + 6);
+    (void)acspl::HRAPL_Compile("STOP", impl_->max_line_tokens, impl_->declarations + pending);
+    impl_->terminal.swap(pending);
+}
+
 void ACSPL::HRAPL_CompileBuffer(BufferId id) {
     const auto buffer = impl_->buffers.find(id);
     if (buffer == impl_->buffers.end()) {
@@ -279,6 +325,14 @@ void ACSPL::HRAPL_CompileBuffer(BufferId id) {
 void ACSPL::HRAPL_CompileProject() {
     impl_->compile_request_fault.reset();
     if (impl_->buffers.empty()) {
+        if (!impl_->d_path.empty() || !impl_->terminal.empty()) {
+            try {
+                (void)acspl::HRAPL_Compile("STOP", impl_->max_line_tokens, impl_->declarations + impl_->terminal);
+            } catch (const std::exception& error) {
+                impl_->compile_request_fault = Impl::CompileRequestFault{std::nullopt, error.what()};
+            }
+            return;
+        }
         impl_->compile_request_fault = Impl::CompileRequestFault{std::nullopt, "add a buffer file first"};
         return;
     }
@@ -289,13 +343,16 @@ void ACSPL::HRAPL_CompileProject() {
 
         std::vector<std::pair<Impl::Buffer*, std::unique_ptr<Impl::Execution>>> compiled;
         Impl::Globals globals;
+        auto pending = impl_->retained;
         compiled.reserve(impl_->buffers.size());
         for (current = impl_->buffers.begin(); current != impl_->buffers.end(); ++current) {
             auto& buffer = current->second;
             auto execution = impl_->HRAPL_Compile(buffer);
+            Impl::HRAPL_Retain(*execution, pending);
             Impl::HRAPL_LinkGlobals(*execution, globals);
             compiled.emplace_back(&buffer, std::move(execution));
         }
+        impl_->retained.swap(pending);
         for (auto& [buffer, execution] : compiled) {
             buffer->execution = std::move(execution);
             buffer->compile_fault.clear();
@@ -359,6 +416,10 @@ ACSPL::TickResult ACSPL::RT(BufferId id) {
         return {status, std::nullopt};
 
     auto& machine = buffer.execution->machine;
+    machine.project = this;
+    machine.read_state = [](void* project, unsigned target) -> unsigned {
+        return static_cast<ACSPL*>(project)->HRAPL_GetProgramState(target);
+    };
     if (status == Status::compiled && machine.program.autoroutines.empty()) return {status, std::nullopt};
     if (!machine.HRAPL_PrepareTick(buffer.mode != Impl::RunMode::stopped, buffer.autoroutines_enabled)) {
         if (machine.status == acspl::Status::fault) buffer.HRAPL_Stop();
@@ -366,6 +427,7 @@ ACSPL::TickResult ACSPL::RT(BufferId id) {
     }
     if (buffer.mode == Impl::RunMode::continuous && buffer.debug_enabled && !buffer.skip_breakpoint
         && machine.command == 0 && machine.status != acspl::Status::waiting
+        && machine.pc >= machine.program.declaration_end
         && buffer.breakpoints.count(machine.program.lines[machine.pc].number)) {
         buffer.suspension = Impl::Suspension::breakpoint;
         return {Status::suspended, std::nullopt};
@@ -451,7 +513,8 @@ std::string ACSPL::HRAPL_GetFault(BufferId id) const {
     if (!buffer.compile_fault.empty()) return buffer.compile_fault;
     if (!buffer.execution || buffer.execution->machine.status != acspl::Status::fault) return {};
     const auto& machine = buffer.execution->machine;
-    return "line " + std::to_string(machine.source_line) + ": " + machine.fault;
+    const auto prefix = machine.pc < machine.program.declaration_end ? "D-Buffer line " : "line ";
+    return prefix + std::to_string(machine.source_line) + ": " + machine.fault;
 }
 
 double ACSPL::HRAPL_GetVariableValue(BufferId id, std::string_view name) const {

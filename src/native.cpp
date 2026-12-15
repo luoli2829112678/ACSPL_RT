@@ -35,7 +35,13 @@ std::string HRAPL_Variable(std::size_t slot) {
     return "c->vars[" + std::to_string(slot) + "u]";
 }
 
+std::string HRAPL_Base(const Variable& v) {
+    return v.routine_reference ? "c->references[" + std::to_string(*v.fast_reference) + "u]"
+                               : std::to_string(v.base) + "u";
+}
+
 std::string HRAPL_ScalarCell(const Variable& value) {
+    if (value.routine_reference) return "c->vars[" + HRAPL_Base(value) + "]";
     return value.fast_reference ? "reference_" + std::to_string(*value.fast_reference) : HRAPL_Variable(value.base);
 }
 
@@ -56,7 +62,7 @@ void HRAPL_EmitByteString(std::ostream& out, std::string_view contents) {
 
 std::string HRAPL_ArrayView(const Variable& value) {
     const bool vector = value.dimensions.size() == 1;
-    return "{&" + HRAPL_Variable(value.base) + ", " + std::to_string(vector ? 1 : value.dimensions[0])
+    return "{&" + HRAPL_ScalarCell(value) + ", " + std::to_string(vector ? 1 : value.dimensions[0])
         + "u, " + std::to_string(value.dimensions.back()) + "u, " + (vector ? "true" : "false")
         + ", " + (value.integer ? "true" : "false") + "}";
 }
@@ -102,7 +108,7 @@ void HRAPL_EmitMotionArray(std::ostream& out, const Program& program, const Comm
     out << "        " << (mpoint ? "HRAPL_AxisMPoint" : "HRAPL_AxisProjection")
         << "(axis_values, " << axes << "u, ";
     HRAPL_EmitByteString(out, array.name);
-    out << ", &" << HRAPL_Variable(array.base) << ", " << rows << "u, " << columns << "u";
+    out << ", &" << HRAPL_ScalarCell(array) << ", " << rows << "u, " << columns << "u";
     if (mpoint)
         out << ", static_cast<std::size_t>(" << values[axes] << "), static_cast<std::size_t>("
             << values[axes + 1] << ')';
@@ -135,7 +141,7 @@ std::string HRAPL_EmitElement(std::ostream& out, const Variable& array,
     out << "        std::size_t " << offset << " = 0;\n";
     for (std::size_t i = 0; i < indices.size(); ++i)
         HRAPL_EmitIndex(out, indices[i], array.dimensions[i], offset, fault);
-    return "c->vars[" + std::to_string(array.base) + "u + " + offset + "]";
+    return "c->vars[" + HRAPL_Base(array) + " + " + offset + "]";
 }
 
 void HRAPL_EmitLoad(std::ostream& out, const std::string& cell, const std::string& name,
@@ -178,7 +184,7 @@ void HRAPL_EmitString(std::ostream& out, const Program& program, const StringExp
             continue;
         }
         const auto& target = program.variables[*part.slot];
-        auto cell = HRAPL_Variable(target.base);
+        auto cell = HRAPL_ScalarCell(target);
         if (!part.indices.empty()) {
             const auto prefix = name + "_p" + std::to_string(i);
             const auto offset = prefix + "_offset";
@@ -188,7 +194,7 @@ void HRAPL_EmitString(std::ostream& out, const Program& program, const StringExp
                                                    prefix + "_i" + std::to_string(j) + "_");
                 HRAPL_EmitIndex(out, index, target.dimensions[j], offset, fault);
             }
-            cell = "c->vars[" + std::to_string(target.base) + "u + " + offset
+            cell = "c->vars[" + HRAPL_Base(target) + " + " + offset
                  + " * " + std::to_string(target.string_capacity) + "u]";
         }
         out << "        if (!HRAPL_AppendString(" << name << ", &" << cell << ", "
@@ -375,6 +381,8 @@ void HRAPL_EmitDelay(std::ostream& out, const Program& program, const std::vecto
            "        }\n";
 }
 
+std::string HRAPL_EmitFastScalar(std::ostream&, const std::string&, bool, const std::string&, const std::string&);
+
 void HRAPL_EmitCommand(std::ostream& out, const Program& program, const Command& command,
                   std::size_t pc, std::size_t index) {
     const auto fault = "HRAPL_NumericFault(c, " + std::to_string(command.source_line) + "u)";
@@ -394,7 +402,7 @@ void HRAPL_EmitCommand(std::ostream& out, const Program& program, const Command&
                                                    "idx" + std::to_string(i) + "_");
                 HRAPL_EmitIndex(out, index, target.dimensions[i], "destination_offset", fault);
             }
-            destination = "c->vars[" + std::to_string(target.base) + "u + destination_offset";
+            destination = "c->vars[" + HRAPL_Base(target) + " + destination_offset";
             if (target.string_capacity) destination += " * " + std::to_string(target.string_capacity) + "u";
             destination += "]";
         }
@@ -482,12 +490,49 @@ void HRAPL_EmitCommand(std::ostream& out, const Program& program, const Command&
     case Kind::jump:
         out << "        return HRAPL_Advance(c, " << arg << "u);\n";
         break;
+    case Kind::enter: {
+        const auto& f = program.routines[arg];
+        const auto& call = *command.routine;
+        out << "        if (c->call_depth >= " << max_call_depth
+            << "u) { c->error = ACSPL_CALL_STACK; return ACSPL_FAULT; }\n"
+               "        for (uint32_t n = 0; n < c->call_depth; ++n)\n"
+               "            if (c->returns[n].routine == " << arg + 1
+            << "u) { c->error = ACSPL_CALL_STACK; return ACSPL_FAULT; }\n";
+        for (std::size_t i = 0; i < f.values.size(); ++i) {
+            const auto prefix = "param_" + std::to_string(i) + "_";
+            const auto& target = program.variables[f.values[i]];
+            const auto x = HRAPL_EmitExpression(out, program, call.values[i], fault, prefix);
+            const auto actual = HRAPL_EmitFastScalar(out, x, target.integer, prefix + "int", fault);
+            out << "        " << HRAPL_ScalarCell(target) << " = " << actual << ";\n";
+        }
+        for (std::size_t i = 0; i < f.references.size(); ++i)
+            out << "        " << HRAPL_Base(program.variables[f.references[i]]) << " = "
+                << HRAPL_Base(program.variables[call.references[i]]) << ";\n";
+        out << "        c->returns[c->call_depth++] = {" << pc << "u, " << index + 1
+            << "u, " << arg + 1 << "u, " << program.variables[call.destination].base << "u};\n"
+            << "        return HRAPL_Advance(c, " << f.entry << "u);\n";
+        break;
+    }
+    case Kind::missing_return:
+        out << "        c->error = ACSPL_FAST_NO_RETURN; return ACSPL_FAULT;\n";
+        break;
+    case Kind::leave: {
+        const auto result = HRAPL_EmitFastScalar(out, command.expr.empty() ? "0.0" : value,
+            program.routines[arg].result == FastType::integer, "result", fault);
+        out << "        if (!c->call_depth || c->call_depth > " << max_call_depth
+            << "u || c->returns[c->call_depth-1].routine != " << arg + 1
+            << "u) { c->error = ACSPL_CALL_STACK; return ACSPL_FAULT; }\n"
+               "        const auto point = c->returns[--c->call_depth];\n"
+               "        c->vars[point.destination] = " << result << ";\n"
+               "        c->pc = point.pc; c->command = point.command; return ACSPL_RUNNING;\n";
+        break;
+    }
     case Kind::call: {
         const auto last = index + 1 == program.lines[pc].commands.size();
         out << "        if (c->call_depth >= " << max_call_depth
             << "u) { c->error = ACSPL_CALL_STACK; return ACSPL_FAULT; }\n"
             << "        c->returns[c->call_depth++] = {" << (last ? pc + 1 : pc)
-            << "u, " << (last ? 0 : index + 1) << "u};\n"
+            << "u, " << (last ? 0 : index + 1) << (program.routines.empty() ? "u};\n" : "u, 0, 0};\n")
             << "        return HRAPL_Advance(c, " << arg << "u);\n";
         break;
     }
@@ -750,6 +795,7 @@ void HRAPL_EmitNative(const Program& program, const std::filesystem::path& outpu
     for (const auto& autoroutine : program.autoroutines) collect(collect, autoroutine.condition);
     HRAPL_EmitAutoroutines(autoroutine_helpers, program);
     initializers.imbue(std::locale::classic());
+    if (program.entry) initializers << "    c->pc = " << program.entry << "u;\n";
     initializers << std::scientific << std::setprecision(std::numeric_limits<double>::max_digits10);
     for (const auto& [slot, value] : program.initial_values)
         initializers << "    c->vars[" << slot << "u] = " << value << ";\n";
@@ -776,6 +822,8 @@ void HRAPL_EmitNative(const Program& program, const std::filesystem::path& outpu
             for (const auto& part : command.string_expr)
                 for (const auto& index : part.indices) collect(collect, index);
             for (const auto& expression : command.axis_values) collect(collect, expression);
+            if (command.routine)
+                for (const auto& expression : command.routine->values) collect(collect, expression);
             uses_mpoint |= command.kind == Kind::mpoint;
             uses_projection |= command.kind == Kind::projection;
             if (const auto symbol = HRAPL_MotionFormulaSymbol(command.kind); !symbol.empty())
@@ -816,6 +864,10 @@ void HRAPL_EmitNative(const Program& program, const std::filesystem::path& outpu
         ? "    double array_scratch[" + std::to_string(array_scratch) + "]; /* COPY 的暂存区。 */"
         : "");
     HRAPL_Replace(header, "@CALL_DEPTH@", std::to_string(max_call_depth));
+    HRAPL_Replace(header, "@ROUTINE_FRAME@", program.routines.empty() ? "" :
+        "        uint32_t routine, destination; /* 函数编号与返回值位置。 */\n");
+    HRAPL_Replace(header, "@ROUTINE_BINDINGS@", program.routines.empty() || !program.fast_reference_cells ? "" :
+        "    uint32_t references[" + std::to_string(program.fast_reference_cells) + "]; /* 引用形参偏移。 */");
     HRAPL_Replace(header, "@MATRIX_STORAGE@", program.matrix_workspace
         ? "    double matrix_workspace[" + std::to_string(program.matrix_workspace) + "];\n"
         : "");

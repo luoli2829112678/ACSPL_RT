@@ -102,6 +102,9 @@ Machine::Machine(const Program& compiled, Clock clock, std::optional<std::uint64
             axis_capacity = std::max(axis_capacity, instruction.axis_values.size());
             for (const auto& value : instruction.axis_values)
                 capacity = std::max(capacity, HRAPL_OperandCapacity(value));
+            if (instruction.routine)
+                for (const auto& value : instruction.routine->values)
+                    capacity = std::max(capacity, HRAPL_OperandCapacity(value));
             for (const auto& index : instruction.indices)
                 capacity = std::max(capacity, HRAPL_OperandCapacity(index));
         }
@@ -118,10 +121,12 @@ Machine::Machine(const Program& compiled, Clock clock, std::optional<std::uint64
     matrix_workspace_.resize(program.matrix_workspace);
     display_workspace_.resize(program.display_workspace);
     array_scratch_.resize(HRAPL_ArrayCopyCapacity(program));
+    pc = program.entry;
 }
 
 void Machine::HRAPL_Restart() noexcept {
-    pc = command = source_line = axis = 0;
+    pc = program.entry;
+    command = source_line = axis = 0;
     status = Status::running;
     has_move = false;
     target = 0;
@@ -144,13 +149,17 @@ std::shared_ptr<std::vector<double>>& Machine::HRAPL_GlobalStorage(const Variabl
 }
 
 const double* Machine::HRAPL_VariableStorage(const Variable& variable) const {
-    if (variable.fast_reference) return fast_references_[*variable.fast_reference];
+    if (variable.fast_reference) {
+        auto* ref = fast_references_[*variable.fast_reference];
+        if (!ref) throw std::runtime_error("unbound reference: " + variable.name);
+        return ref;
+    }
     if (variable.global) return globals_[&variable - program.variables.data()]->data();
     return variables.data() + variable.base;
 }
 
 double* Machine::HRAPL_VariableStorage(const Variable& variable) {
-    if (variable.fast_reference) return fast_references_[*variable.fast_reference];
+    if (variable.fast_reference) return const_cast<double*>(static_cast<const Machine&>(*this).HRAPL_VariableStorage(variable));
     if (variable.global) return HRAPL_GlobalStorage(variable)->data();
     return variables.data() + variable.base;
 }
@@ -233,6 +242,8 @@ double Machine::HRAPL_Evaluate(const std::vector<Operand>& expr) {
                 throw std::runtime_error("invalid array function arguments or result");
             stack_.resize(first);
             stack_.push_back(result);
+        } else if (term.op == Op::routine_call) {
+            throw std::runtime_error("unexpected suspended function in a synchronous expression");
         } else if (term.op == Op::fast_call) {
             const auto& function = program.fast_functions[term.slot];
             const auto count = function.value_parameters;
@@ -243,7 +254,10 @@ double Machine::HRAPL_Evaluate(const std::vector<Operand>& expr) {
         } else if (term.op == Op::call) {
             const auto first = stack_.size() - term.function->arity;
             const auto* args = term.function->arity ? &stack_[first] : nullptr;
-            const auto value = term.function->evaluate(args);
+            const auto value = term.function->evaluate == HRAPL_ReadPST && read_state
+                ? static_cast<double>(read_state(project, static_cast<unsigned>(HRAPL_IndexValue(
+                    args[0], std::numeric_limits<unsigned>::max(), "PST"))))
+                : term.function->evaluate(args);
             if (!std::isfinite(value))
                 throw std::runtime_error(std::string(term.function->name) + " returned a non-finite value");
             stack_.resize(first);
@@ -399,7 +413,7 @@ bool Machine::HRAPL_EvaluateDisplay(const DisplayInstruction& instruction) {
 double HRAPL_EvaluateConstantExpression(const std::vector<Operand>& expr) {
     for (const auto& term : expr) {
         if (term.op == Op::variable || term.op == Op::element || term.op == Op::time || term.op == Op::string_compare
-            || term.op == Op::call || term.op == Op::array_call || term.op == Op::fast_call
+            || term.op == Op::call || term.op == Op::array_call || term.op == Op::fast_call || term.op == Op::routine_call
             || term.op == Op::inc_variable || term.op == Op::inc_element)
             throw std::runtime_error("expected constant expression");
     }
@@ -613,6 +627,36 @@ Status Machine::HRAPL_StepPrepared(const BufferScheduler& scheduler) {
             }
             case Kind::jump:
                 return HRAPL_Advance(arg);
+            case Kind::enter: {
+                if (call_depth_ == return_stack_.size()) throw std::runtime_error("function stack overflow");
+                for (std::size_t i = 0; i < call_depth_; ++i)
+                    if (return_stack_[i].routine == arg) throw std::runtime_error("recursive function call");
+                const auto& f = program.routines[arg];
+                const auto& call = *instruction.routine;
+                for (std::size_t i = 0; i < f.values.size(); ++i) {
+                    const auto& v = program.variables[f.values[i]];
+                    const auto x = HRAPL_Evaluate(call.values[i]);
+                    variables[v.base] = HRAPL_ConvertValue(v.integer ? std::round(x) : x, v.integer);
+                }
+                for (std::size_t i = 0; i < f.references.size(); ++i) {
+                    const auto& v = program.variables[f.references[i]];
+                    fast_references_[*v.fast_reference] = HRAPL_VariableStorage(program.variables[call.references[i]]);
+                }
+                return_stack_[call_depth_++] = {pc, command + 1, arg, call.destination};
+                return HRAPL_Advance(f.entry);
+            }
+            case Kind::missing_return:
+                throw std::runtime_error("function ended without RET (1208)");
+            case Kind::leave: {
+                if (!call_depth_ || return_stack_[call_depth_ - 1].routine != arg)
+                    throw std::runtime_error("invalid function return");
+                const auto point = return_stack_[call_depth_ - 1];
+                const auto& dest = program.variables[point.destination];
+                const auto value = instruction.expr.empty() ? 0.0 : HRAPL_Evaluate(instruction.expr);
+                variables[dest.base] = HRAPL_ConvertValue(dest.integer ? std::round(value) : value, dest.integer);
+                --call_depth_;
+                return HRAPL_Advance(point.pc, point.command);
+            }
             case Kind::call:
                 if (call_depth_ == return_stack_.size()) throw std::runtime_error("CALL stack overflow");
                 return_stack_[call_depth_++] = command + 1 == line.commands.size()
@@ -629,6 +673,7 @@ Status Machine::HRAPL_StepPrepared(const BufferScheduler& scheduler) {
                     return status = saved.status;
                 }
                 if (!call_depth_) throw std::runtime_error("RET without CALL");
+                if (return_stack_[call_depth_ - 1].routine) throw std::runtime_error("expected function RET");
                 const auto point = return_stack_[--call_depth_];
                 return HRAPL_Advance(point.pc, point.command);
             }

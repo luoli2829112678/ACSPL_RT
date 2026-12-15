@@ -6,7 +6,25 @@
 
 namespace acspl {
 namespace {
+constexpr Function writeMFLAGS{"MFLAGS", 3, HRAPL_WriteMFLAGS, nullptr, "HRAPL_WriteMFLAGS"};
+constexpr Function writeVEL{"VEL", 3, HRAPL_WriteVEL, nullptr, "HRAPL_WriteVEL"};
+constexpr Function writeACC{"ACC", 3, HRAPL_WriteACC, nullptr, "HRAPL_WriteACC"};
+constexpr Function writeDEC{"DEC", 3, HRAPL_WriteDEC, nullptr, "HRAPL_WriteDEC"};
+constexpr Function writeJERK{"JERK", 3, HRAPL_WriteJERK, nullptr, "HRAPL_WriteJERK"};
+constexpr Function writeKDEC{"KDEC", 3, HRAPL_WriteKDEC, nullptr, "HRAPL_WriteKDEC"};
+constexpr Function writeOUT{"OUT", 3, HRAPL_WriteOUT, nullptr, "HRAPL_WriteOUT"};
+constexpr Function writeCTIME{"CTIME", 3, HRAPL_WriteCTIME, nullptr, "HRAPL_WriteCTIME"};
 constexpr Function functions[] = {
+    {"PST", 1, HRAPL_ReadPST, nullptr, "HRAPL_ReadPST", true, true, nullptr, true},
+    {"MFLAGS", 1, HRAPL_ReadMFLAGS, nullptr, "HRAPL_ReadMFLAGS", true, true, &writeMFLAGS, true},
+    {"VEL", 1, HRAPL_ReadVEL, nullptr, "HRAPL_ReadVEL", false, true, &writeVEL, true},
+    {"ACC", 1, HRAPL_ReadACC, nullptr, "HRAPL_ReadACC", false, true, &writeACC, true},
+    {"DEC", 1, HRAPL_ReadDEC, nullptr, "HRAPL_ReadDEC", false, true, &writeDEC, true},
+    {"JERK", 1, HRAPL_ReadJERK, nullptr, "HRAPL_ReadJERK", false, true, &writeJERK, true},
+    {"KDEC", 1, HRAPL_ReadKDEC, nullptr, "HRAPL_ReadKDEC", false, true, &writeKDEC, true},
+    {"IN", 1, HRAPL_ReadIN, nullptr, "HRAPL_ReadIN", true, true, nullptr, true},
+    {"OUT", 1, HRAPL_ReadOUT, nullptr, "HRAPL_ReadOUT", true, true, &writeOUT, true},
+    {"CTIME", 0, HRAPL_ReadCTIME, nullptr, "HRAPL_ReadCTIME", false, false, &writeCTIME, true},
 #define ACSPL_FUNCTION(name, arity, ...) \
     {#name, arity, [](const double* args) -> double { return (__VA_ARGS__); }, #__VA_ARGS__},
 #define ACSPL_EXTERNAL_FUNCTION(name, arity, symbol) \

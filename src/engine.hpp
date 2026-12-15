@@ -21,7 +21,7 @@
 namespace acspl {
 
 enum class Op {
-    literal, variable, element, inc_variable, inc_element, time, call,
+    literal, variable, element, inc_variable, inc_element, time, call, routine_call,
     neg, bit_not, logical_not, add, sub, mul, div, mod, shl, shr,
     eq, ne, lt, le, gt, ge, bit_and, bit_or, bit_xor, bit_select, string_compare, array_call, fast_call
 };
@@ -33,9 +33,12 @@ struct Function {
     const char* external_symbol = nullptr;
     bool integer_result = false;
     bool axis_variable = false;
+    const Function* writer = nullptr;
+    bool system = false;
 };
 const Function* HRAPL_FindFunction(std::string_view name);
 struct StringComparison;
+struct RoutineCall;
 struct ArrayCall {
     array_ops::Operation operation = array_ops::Operation::size;
     std::size_t source = 0;
@@ -51,6 +54,7 @@ struct Operand {
     std::shared_ptr<const StringComparison> strings{};
     ArrayCall array{};
     std::shared_ptr<const std::vector<std::size_t>> fast_references{};
+    std::shared_ptr<RoutineCall> routine{};
 };
 struct StringPart {
     std::string literal;
@@ -79,7 +83,7 @@ constexpr std::uint32_t HRAPL_AxisSwitch(char option) {
 enum class Kind {
     assign, invoke, branch, jump, call, ret, wait, delay, axis, interrupt, stop, nop,
     loop_enter, loop_next, switch_branch, skip_if_false, skip, repeat_block, autoroutine_header, buffer_control, matrix,
-    connect, master, fast_header, mpoint, projection, display
+    connect, master, fast_header, mpoint, projection, display, enter, leave, missing_return
 };
 using MatrixOperation = acspl_matrix::Operation;
 struct MatrixInstruction {
@@ -130,11 +134,13 @@ struct Command {
     MatrixInstruction matrix{};
     std::string motion_formula{};
     DisplayInstruction display{};
+    std::shared_ptr<const RoutineCall> routine{};
 };
 struct Line {
     std::size_t number;
     std::string source;
     std::vector<Command> commands{};
+    bool function_body = false;
 };
 struct Variable {
     std::string name;
@@ -146,6 +152,8 @@ struct Variable {
     bool matrix = false;
     bool fast_local = false;
     std::optional<std::size_t> fast_reference{};
+    bool persistent = false;
+    bool routine_reference = false;
 };
 inline std::size_t HRAPL_MotionArrayRows(const Variable& array) {
     return array.dimensions.size() == 1 ? 1 : array.dimensions[0];
@@ -181,11 +189,35 @@ struct FastFunction {
     std::size_t declaration_line;
     bool defined = false;
 };
+struct Parameter {
+    std::string type;
+    bool reference;
+    bool operator==(const Parameter& other) const { return type == other.type && reference == other.reference; }
+};
+struct Routine {
+    std::string name;
+    FastType result;
+    std::vector<Parameter> parameters;
+    std::size_t declaration;
+    std::size_t entry = 0;
+    std::vector<std::size_t> values, references;
+};
+struct RoutineCall {
+    std::vector<std::vector<Operand>> values;
+    std::vector<std::size_t> references;
+    std::size_t destination = 0;
+};
 struct Program {
     std::vector<Variable> variables;
     std::vector<Line> lines;
     std::map<std::string, Constant> constants;
     std::map<std::string, std::size_t> struct_instances;
+    std::map<std::string, std::string> instance_types, local_types;
+    std::map<std::string, Program> structures;
+    std::vector<Routine> routines;
+    std::optional<std::size_t> active_routine;
+    std::size_t entry = 0;
+    std::size_t declaration_end = 0;
     std::vector<std::pair<std::size_t, double>> initial_values;
     std::size_t storage = 0;
     std::size_t loop_count = 0;
@@ -202,7 +234,7 @@ struct Program {
 };
 
 std::string HRAPL_Uppercase(std::string_view text);
-Program HRAPL_Compile(std::string_view source, std::size_t token_limit = 128);
+Program HRAPL_Compile(std::string_view source, std::size_t token_limit = 128, std::string_view declarations = {});
 void HRAPL_EmitNative(const Program& program, const std::filesystem::path& output);
 double HRAPL_ParseNumber(std::string_view text);
 double HRAPL_ConvertValue(double value, bool integer);
@@ -245,6 +277,8 @@ public:
     double velocity = 0;
     std::size_t interrupts = 0;
     std::string fault;
+    void* project = nullptr;
+    unsigned (*read_state)(void*, unsigned) = nullptr;
 
 private:
     friend double HRAPL_EvaluateConstantExpression(const std::vector<Operand>& expr);
@@ -269,7 +303,11 @@ private:
     std::vector<double> array_scratch_;
     std::vector<double> matrix_workspace_;
     std::vector<char> display_workspace_;
-    struct ReturnPoint { std::size_t pc; std::size_t command; };
+    struct ReturnPoint {
+        std::size_t pc, command;
+        std::optional<std::size_t> routine{};
+        std::size_t destination = 0;
+    };
     std::array<ReturnPoint, max_call_depth> return_stack_{};
     std::size_t call_depth_ = 0;
     std::vector<std::uint64_t> loop_remaining_;

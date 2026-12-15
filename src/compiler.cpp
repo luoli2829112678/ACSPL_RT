@@ -205,8 +205,18 @@ std::optional<std::size_t> HRAPL_FindFastFunction(const Program& program, std::s
     return {};
 }
 
+std::optional<std::size_t> HRAPL_RoutineIndex(const Program& program, std::string_view name) {
+    for (std::size_t i = 0; i < program.routines.size(); ++i)
+        if (program.routines[i].name == name) return i;
+    return {};
+}
+
+bool HRAPL_RoutineCall(std::string_view name, Tokens& tokens, const Program& program,
+                       std::vector<Operand>& out, unsigned depth, bool statement);
+
 void HRAPL_FunctionCall(std::string_view name, Tokens& tokens, const Program& program,
                    std::vector<Operand>& out, unsigned depth, bool statement_call = false) {
+    if (HRAPL_RoutineCall(name, tokens, program, out, depth, statement_call)) return;
     if (const auto operation = HRAPL_ArrayFunction(name)) {
         if (program.active_fast_function) HRAPL_Invalid("array function calls are unsupported inside FASTCALL");
         HRAPL_ArrayCall(name, *operation, tokens, program, out, depth, statement_call);
@@ -291,7 +301,15 @@ std::optional<Constant> HRAPL_NamedConstant(const Program& program, std::string_
         {"#RL", 0}, {"#LL", 1}, {"#NT", 2}, {"#HOT", 4}, {"#SRL", 5}, {"#SLL", 6},
         {"#ENCNC", 7}, {"#ENC2NC", 8}, {"#DRIVE", 9}, {"#ENC", 10}, {"#ENC2", 11},
         {"#PE", 12}, {"#CPE", 13}, {"#VL", 14}, {"#AL", 15}, {"#CL", 16}, {"#SP", 17},
-        {"#STO", 18}, {"#HSSINC", 20}
+        {"#STO", 18}, {"#HSSINC", 20},
+        {"#DUMMY", 0}, {"#OPEN", 1}, {"#MICRO", 2}, {"#HOME", 3},
+        {"#STEPPER", 4}, {"#ENCLOOP", 5}, {"#STEPENC", 6}, {"#NANO", 7},
+        {"#BRUSHL", 8}, {"#BRUSHOK", 9}, {"#PHASE2", 10}, {"#DBRAKE", 11},
+        {"#INVENC", 12}, {"#INVDOUT", 13}, {"#NOTCH", 14}, {"#NOFILT", 15},
+        {"#BI_QUAD", 16}, {"#DEFCON", 17}, {"#FASTSC", 18}, {"#ENMOD", 19},
+        {"#DUALLOOP", 20}, {"#LINEAR", 21}, {"#ABSCOMM", 22}, {"#BRAKE", 23},
+        {"#HSSI", 24}, {"#GANTRY", 25}, {"#BI_QUAD1", 26}, {"#HALL", 27},
+        {"#INVHALL", 28}, {"#MODULO", 29}, {"#USER1", 30}, {"#USER2", 31},
     };
     for (const auto& flag : flags)
         if (flag.first == name) return Constant{static_cast<double>(flag.second), true};
@@ -321,7 +339,8 @@ Reference HRAPL_VariableReference(Tokens& tokens, const Program& program, std::s
         const auto dot = path.find('.');
         name += path.substr(0, dot);
         const auto instance = program.struct_instances.find(name);
-        if (instance == program.struct_instances.end() || program.fast_scope.count(name)) {
+        if (instance == program.struct_instances.end() || program.fast_scope.count(name)
+            || program.local_types.count(name)) {
             if (dot != std::string_view::npos) name += path.substr(dot);
             break;
         }
@@ -344,6 +363,7 @@ Reference HRAPL_VariableReference(Tokens& tokens, const Program& program, std::s
         }
     }
     if (result.variable) {
+        if (result.indices.size() > result.variable->dimensions.size()) HRAPL_Invalid("too many STRUCT indices");
         HRAPL_Subscripts(tokens, program, result.variable->dimensions.size() - result.indices.size(), result.indices, depth);
         if (tokens.HRAPL_Peek() == "(") HRAPL_Invalid("too many subscripts for " + result.variable->name);
     } else if (name != atom) {
@@ -465,6 +485,8 @@ void HRAPL_Expression(Tokens& tokens, const Program& program, std::vector<Operan
         HRAPL_StringComparison(tokens, program, atom, out, depth);
     } else if (atom == "TIME") {
         out.push_back({Op::time});
+    } else if (atom == "CTIME") {
+        out.push_back({Op::call, 0, 0, HRAPL_FindFunction(atom)});
     } else if (const auto constant = HRAPL_NamedConstant(program, atom)) {
         out.push_back({Op::literal, constant->value, 0, nullptr, constant->integer});
     } else if (const auto dimension = HRAPL_DimensionProperty(program, atom)) {
@@ -531,6 +553,8 @@ bool HRAPL_DeclarationType(std::string_view token) {
 }
 
 void HRAPL_CheckIdentifierName(const std::string& name) {
+    if (const auto* fn = HRAPL_FindFunction(name); fn && fn->system)
+        HRAPL_Invalid("reserved system variable: " + name);
     if (!std::regex_match(name, identifier_pattern)) HRAPL_Invalid("invalid declaration name: " + name);
     if ((name != "TPOS" && HRAPL_FindAxisCommand(name)) || HRAPL_ArrayFunction(name))
         HRAPL_Invalid("reserved declaration name: " + name);
@@ -543,7 +567,7 @@ void HRAPL_CheckIdentifierName(const std::string& name) {
 void HRAPL_CheckDeclarationName(const Program& program, const std::string& name) {
     HRAPL_CheckIdentifierName(name);
     if (program.constants.count(name) || program.HRAPL_FindVariable(name) || program.struct_instances.count(name)
-        || HRAPL_FindFastFunction(program, name))
+        || HRAPL_FindFastFunction(program, name) || HRAPL_RoutineIndex(program, name))
         HRAPL_Invalid("duplicate declaration: " + name);
 }
 
@@ -602,8 +626,10 @@ void HRAPL_Initializer(Tokens& tokens, const Program& constants, Program& destin
 }
 
 void HRAPL_Declaration(std::string_view type, Tokens& tokens, Program& program,
-                 const Program& constants, bool field = false) {
+                 const Program& constants, bool field = false, bool declarations = false,
+                 std::size_t inherited = 0) {
     auto scope = type == "GLOBAL" || type == "LOCAL" ? type : std::string_view{};
+    const bool persistent = declarations && scope == "GLOBAL" && tokens.HRAPL_Accept("STATIC");
     if (!scope.empty()) {
         const auto specified = tokens.HRAPL_Peek();
         type = specified == "INT" || specified == "REAL" || specified == "MATRIX" || specified == "STRING"
@@ -612,17 +638,20 @@ void HRAPL_Declaration(std::string_view type, Tokens& tokens, Program& program,
         scope = tokens.HRAPL_Take();
     }
     const bool global = scope == "GLOBAL";
+    if (declarations && !global) HRAPL_Invalid("D-Buffer requires GLOBAL declarations");
     if (field && !scope.empty()) HRAPL_Invalid("STRUCT fields cannot specify scope");
     if (global && tokens.HRAPL_Peek() == "STATIC") HRAPL_Invalid("STATIC requires a D-Buffer");
     const bool is_string = type == "STRING";
     if (type != "INT" && type != "REAL" && type != "MATRIX" && !is_string)
         HRAPL_Invalid("expected INT, REAL, MATRIX or STRING");
     const auto is_constant = tokens.HRAPL_Accept("CONST");
+    if (persistent && is_constant) HRAPL_Invalid("STATIC cannot be CONST");
     if (field && type == "MATRIX") HRAPL_Invalid("MATRIX cannot be a STRUCT field");
     if (is_constant && (field || type == "MATRIX" || is_string)) HRAPL_Invalid("CONST requires a numeric scalar");
     do {
         const std::string name(tokens.HRAPL_Take());
-        HRAPL_CheckDeclarationName(program, name);
+        const auto* existing = global && inherited && !is_constant ? program.HRAPL_FindVariable(name) : nullptr;
+        if (!existing || existing >= program.variables.data() + inherited) HRAPL_CheckDeclarationName(program, name);
         const auto integer = type == "INT";
         if (is_constant) {
             tokens.HRAPL_Require("=");
@@ -634,6 +663,7 @@ void HRAPL_Declaration(std::string_view type, Tokens& tokens, Program& program,
         Variable variable{name, integer};
         variable.matrix = type == "MATRIX";
         variable.global = global;
+        variable.persistent = persistent;
         const auto count = HRAPL_DeclareDimensions(tokens, constants, variable);
         if (variable.matrix && variable.dimensions.size() != 2)
             HRAPL_Invalid("MATRIX requires two dimensions");
@@ -644,6 +674,12 @@ void HRAPL_Declaration(std::string_view type, Tokens& tokens, Program& program,
             variable.string_capacity = variable.dimensions.front();
             variable.dimensions.erase(variable.dimensions.begin());
         }
+        if (existing) {
+            if (existing->integer != integer || existing->matrix != variable.matrix
+                || existing->dimensions != variable.dimensions || existing->string_capacity != variable.string_capacity)
+                HRAPL_Invalid("incompatible D-Buffer declaration: " + name);
+            continue;
+        }
         std::size_t cell = program.storage;
         HRAPL_AddVariable(program, std::move(variable), count);
         if (tokens.HRAPL_Accept("="))
@@ -653,7 +689,8 @@ void HRAPL_Declaration(std::string_view type, Tokens& tokens, Program& program,
     if (!tokens.HRAPL_AtEnd()) HRAPL_Invalid("unexpected token after declaration");
 }
 
-void HRAPL_DeclareStruct(Tokens& tokens, Program& destination, const Program& type, const Program& constants) {
+void HRAPL_DeclareStruct(Tokens& tokens, Program& destination, const Program& type, const Program& constants,
+                         std::string_view type_name, bool global = false, bool persistent = false) {
     const std::string instance(tokens.HRAPL_Take());
     HRAPL_CheckDeclarationName(destination, instance);
     Variable shape{instance, false};
@@ -662,12 +699,17 @@ void HRAPL_DeclareStruct(Tokens& tokens, Program& destination, const Program& ty
     tokens.HRAPL_Accept(";");
     if (!tokens.HRAPL_AtEnd()) HRAPL_Invalid("expected a single STRUCT instance name");
     destination.struct_instances.emplace(instance, shape.dimensions.size());
+    destination.instance_types.emplace(instance, type_name);
+    for (const auto& [name, nested] : type.instance_types)
+        destination.instance_types.emplace(instance + "." + name, nested);
     for (const auto& [name, rank] : type.struct_instances)
         destination.struct_instances.emplace(instance + "." + name, rank);
     for (auto field : type.variables) {
         const auto original_base = field.base;
         const auto destination_base = destination.storage;
         field.name = instance + "." + field.name;
+        field.global = global;
+        field.persistent = persistent;
         std::size_t field_count = field.string_capacity ? field.string_capacity : 1;
         for (const auto dimension : field.dimensions) field_count *= dimension;
         if (field_count > max_slots / instance_count) HRAPL_Invalid("buffer variable storage exceeds 1048576 cells");
@@ -710,6 +752,9 @@ bool HRAPL_IntegerExpression(const Program& program, const std::vector<Operand>&
         case Op::call:
             types.resize(types.size() - term.function->arity);
             types.push_back(term.function->integer_result);
+            break;
+        case Op::routine_call:
+            types.push_back(program.routines[term.slot].result == FastType::integer);
             break;
         case Op::fast_call: {
             const auto& function = program.fast_functions[term.slot];
@@ -1187,7 +1232,8 @@ void HRAPL_ValidateDisplayStrings(const StringExpression& strings) {
 
 void HRAPL_ValidateDisplayExpression(const std::vector<Operand>& expression) {
     for (const auto& operand : expression) {
-        if (operand.op == Op::fast_call) HRAPL_Invalid("DISP cannot call a user-defined function");
+        if (operand.op == Op::fast_call || operand.op == Op::routine_call)
+            HRAPL_Invalid("DISP cannot call a user-defined function");
         if (operand.strings) {
             HRAPL_ValidateDisplayStrings(operand.strings->left);
             HRAPL_ValidateDisplayStrings(operand.strings->right);
@@ -1383,11 +1429,48 @@ Command HRAPL_BufferControl(BufferAction action, Tokens& tokens, const Program& 
 
 Command HRAPL_Statement(Tokens& tokens, const Program& program, bool& has_move) {
     const auto keyword = tokens.HRAPL_Take();
+    const auto [base, index] = HRAPL_SplitAxisSuffix(keyword);
+    if (const auto* sys = HRAPL_FindFunction(base); sys && sys->system
+        && !program.HRAPL_FindVariable(keyword) && !program.constants.count(std::string(keyword))) {
+        if (!sys->writer) HRAPL_Invalid("read-only system variable: " + std::string(base));
+        Command write{Kind::invoke};
+        if (!sys->arity) {
+            if (!index.empty()) HRAPL_Invalid("CTIME is scalar");
+            write.expr.push_back({Op::literal, 0});
+        } else if (!index.empty()) write.expr.push_back({Op::literal, HRAPL_AxisSuffixIndex(index)});
+        else {
+            tokens.HRAPL_Require("(");
+            HRAPL_Expression(tokens, program, write.expr);
+            tokens.HRAPL_Require(")");
+        }
+        std::vector<Operand> bit;
+        HRAPL_BitSpecifier(tokens, program, bit, 0);
+        if (bit.empty()) write.expr.push_back({Op::literal, -1});
+        else {
+            if (!sys->integer_result || !HRAPL_IntegerExpression(program, bit))
+                HRAPL_Invalid("bit write requires an integer word and selector");
+            write.expr.insert(write.expr.end(), bit.begin(), bit.end());
+            static constexpr Function checked_bit{"bit (0..31)", 1, HRAPL_CheckSystemBit, nullptr, "HRAPL_CheckSystemBit", true};
+            write.expr.push_back({Op::call, 0, 0, &checked_bit});
+        }
+        tokens.HRAPL_Require("=");
+        HRAPL_Expression(tokens, program, write.expr);
+        write.expr.push_back({Op::call, 0, 0, sys->writer});
+        return write;
+    }
     if (keyword == "STOP" && HRAPL_StatementEnd(tokens.HRAPL_Peek())) return {Kind::stop};
     if (const auto action = HRAPL_BufferAction(keyword)) return HRAPL_BufferControl(*action, tokens, program);
     if (keyword == "INTERRUPT") return {Kind::interrupt};
     if (keyword == "RET") {
         Command command{Kind::ret};
+        if (program.active_routine) {
+            command.kind = Kind::leave;
+            command.arg = *program.active_routine;
+            if (program.routines[command.arg].result != FastType::nothing)
+                HRAPL_Expression(tokens, program, command.expr);
+            else if (!HRAPL_StatementEnd(tokens.HRAPL_Peek())) HRAPL_Invalid("VOID RET cannot take a value");
+            return command;
+        }
         if (!program.active_fast_function) return command;
         if (program.fast_functions[*program.active_fast_function].result != FastType::nothing)
             HRAPL_Expression(tokens, program, command.expr);
@@ -1399,6 +1482,7 @@ Command HRAPL_Statement(Tokens& tokens, const Program& program, bool& has_move) 
     if (keyword == "MPOINT" || keyword == "PROJECTION")
         return HRAPL_MotionArrayStatement(tokens, program, keyword == "MPOINT");
     if (keyword == "CALL" || keyword == "GOTO") {
+        if (program.active_routine) HRAPL_Invalid("a function cannot jump to a Buffer label");
         Command command{keyword == "CALL" ? Kind::call : Kind::jump};
         command.label = tokens.HRAPL_Take();
         if (!std::regex_match(command.label, identifier_pattern)) HRAPL_Invalid("invalid label name");
@@ -1696,6 +1780,7 @@ void HRAPL_FastBody(Tokens& tokens, Program& program, std::vector<Block>& scopes
         }
     }
 }
+#include "routines.inc"
 } // namespace
 
 std::string HRAPL_Uppercase(std::string_view text) {
@@ -1766,15 +1851,20 @@ const Variable* Program::HRAPL_FindVariable(std::string_view name) const {
     return nullptr;
 }
 
-Program HRAPL_Compile(std::string_view source, std::size_t token_limit) {
+Program HRAPL_Compile(std::string_view source, std::size_t token_limit, std::string_view declarations) {
     if (!token_limit) HRAPL_Invalid("token limit must be positive");
     if (source.substr(0, 3) == "\xEF\xBB\xBF") source.remove_prefix(3);
-    std::istringstream input{std::string(source)};
+    if (declarations.substr(0, 3) == "\xEF\xBB\xBF") declarations.remove_prefix(3);
+    bool in_d = !declarations.empty();
+    std::size_t inherited = 0;
+    std::istringstream input{std::string(in_d ? declarations : source)};
     std::vector<Block> blocks;
     std::vector<Block> fast_scopes;
     Program program;
     std::map<std::string, std::size_t> labels;
-    std::map<std::string, Program> structures;
+    auto& structures = program.structures;
+    std::string struct_name;
+    bool methods_started = false;
     Program* struct_fields = nullptr;
     std::size_t struct_line = 0;
     std::optional<Line> group;
@@ -1784,7 +1874,23 @@ Program HRAPL_Compile(std::string_view source, std::size_t token_limit) {
     bool group_has_move = false;
     std::string raw;
     std::size_t number = 0;
-    while (std::getline(input, raw)) {
+    for (;;) {
+        if (!std::getline(input, raw)) {
+            if (!in_d) break;
+            if (struct_fields || program.active_fast_function || program.active_routine || group || !blocks.empty())
+                HRAPL_Invalid("D-Buffer line " + std::to_string(number) + ": incomplete declaration");
+            program.declaration_end = program.entry = program.lines.size();
+            for (const auto& f : program.routines)
+                if (!f.entry) HRAPL_Invalid("D-Buffer line " + std::to_string(f.declaration) + ": undefined function " + f.name);
+            for (const auto& f : program.fast_functions)
+                if (!f.defined) HRAPL_Invalid("D-Buffer line " + std::to_string(f.declaration_line) + ": undefined FASTCALL " + f.name);
+            inherited = program.variables.size();
+            in_d = false;
+            number = 0;
+            input.clear();
+            input.str(std::string(source));
+            continue;
+        }
         ++number;
         if (!raw.empty() && raw.back() == '\r') raw.pop_back();
         try {
@@ -1797,26 +1903,74 @@ Program HRAPL_Compile(std::string_view source, std::size_t token_limit) {
                 HRAPL_FastBody(tokens, program, fast_scopes, number);
                 continue;
             }
+            if (program.active_routine) {
+                if (tokens.HRAPL_Accept("}")) {
+                    tokens.HRAPL_Accept(";");
+                    if (!tokens.HRAPL_AtEnd() || !blocks.empty() || group) HRAPL_Invalid("unclosed function block");
+                    program.lines.push_back({number, raw, {{Kind::missing_return, 0, {}, number}}});
+                    const auto entry = program.routines[*program.active_routine].entry;
+                    for (auto pc = entry; pc < program.lines.size(); ++pc) program.lines[pc].function_body = true;
+                    auto& header = program.lines[entry - 1].commands.front();
+                    header.kind = Kind::jump;
+                    header.arg = program.lines.size();
+                    if (program.entry == entry - 1) program.entry = header.arg;
+                    program.active_routine.reset();
+                    program.fast_scope.clear();
+                    program.local_types.clear();
+                    continue;
+                }
+                if (head == "INT" || head == "REAL") {
+                    if (group) HRAPL_Invalid("local declaration inside BLOCK");
+                    tokens.HRAPL_Take();
+                    Line local{number, raw};
+                    do {
+                        const std::string id(tokens.HRAPL_Take());
+                        HRAPL_CheckIdentifierName(id);
+                        const auto slot = HRAPL_RoutineCell(program, Variable{id, head == "INT"}, false);
+                        Command init{Kind::assign, slot, {}, number};
+                        if (tokens.HRAPL_Accept("=")) HRAPL_Expression(tokens, program, init.expr);
+                        else init.expr.push_back({Op::literal, 0});
+                        local.commands.push_back(std::move(init));
+                    } while (tokens.HRAPL_Accept(","));
+                    tokens.HRAPL_Accept(";");
+                    if (!tokens.HRAPL_AtEnd()) HRAPL_Invalid("expected scalar function local");
+                    program.lines.push_back(std::move(local));
+                    continue;
+                }
+                if (head == "ON" || head == "STRUCT" || head == "AXISDEF" || HRAPL_DeclarationType(head)
+                    || tokens.HRAPL_Peek(1) == ":" || structures.count(std::string(head)))
+                    HRAPL_Invalid("invalid declaration in function");
+            }
             if ((head == "INT" || head == "REAL" || head == "VOID") && tokens.HRAPL_Peek(1) == "FASTCALL") {
                 if (group || struct_fields || !blocks.empty() || autoroutine_line)
                     HRAPL_Invalid("FASTCALL must be declared and defined at buffer scope");
                 HRAPL_FastSignature(tokens, program, number, raw);
                 continue;
             }
-            if (struct_fields) {
+            const auto param = tokens.HRAPL_Peek(3);
+            if (!program.active_routine && (head == "INT" || head == "REAL" || head == "VOID")
+                && (tokens.HRAPL_Peek(2) == ":" || (tokens.HRAPL_Peek(2) == "("
+                    && (param == ")" || param == "INT" || param == "REAL" || structures.count(std::string(param)))))) {
+                if (group || !blocks.empty() || autoroutine_line) HRAPL_Invalid("unexpected function signature");
+                if (struct_fields) methods_started = true;
+                HRAPL_RoutineSignature(tokens, program, number, raw, struct_fields ? struct_name : "");
+                continue;
+            }
+            if (struct_fields && !program.active_routine) {
                 tokens.HRAPL_Take();
                 if (head == "}") {
                     tokens.HRAPL_Accept(";");
                     if (!tokens.HRAPL_AtEnd() || struct_fields->variables.empty())
                         HRAPL_Invalid("expected closing brace after STRUCT fields");
                     struct_fields = nullptr;
-                } else if (head == "INT" || head == "REAL" || head == "STRING") {
+                } else if (methods_started) HRAPL_Invalid("fields must precede STRUCT methods");
+                else if (head == "INT" || head == "REAL" || head == "STRING") {
                     HRAPL_Declaration(head, tokens, *struct_fields, program, true);
                 } else {
                     const auto member = structures.find(std::string(head));
                     if (member == structures.end() || &member->second == struct_fields)
                         HRAPL_Invalid("invalid STRUCT field type: " + std::string(head));
-                    HRAPL_DeclareStruct(tokens, *struct_fields, member->second, program);
+                    HRAPL_DeclareStruct(tokens, *struct_fields, member->second, program, head);
                 }
                 continue;
             }
@@ -1832,14 +1986,22 @@ Program HRAPL_Compile(std::string_view source, std::size_t token_limit) {
                 const auto [type, inserted] = structures.try_emplace(name);
                 if (!inserted) HRAPL_Invalid("duplicate STRUCT: " + name);
                 struct_fields = &type->second;
+                struct_name = name;
+                methods_started = false;
                 struct_line = number;
                 continue;
             }
-            const auto type = structures.find(std::string(head));
+            const bool global_struct = in_d && head == "GLOBAL";
+            const bool persistent_struct = global_struct && tokens.HRAPL_Peek(1) == "STATIC";
+            const auto struct_offset = global_struct ? (persistent_struct ? 2 : 1) : 0;
+            const auto type = structures.find(std::string(tokens.HRAPL_Peek(struct_offset)));
+            if (in_d && !program.active_routine && !HRAPL_DeclarationType(head) && head != "AXISDEF")
+                HRAPL_Invalid("D-Buffer accepts declarations only");
             if (type != structures.end() && std::regex_match(std::string(tokens.HRAPL_Peek(1)), identifier_pattern)) {
                 if (group || !blocks.empty()) HRAPL_Invalid("STRUCT instance is only allowed at buffer scope");
+                for (int i = 0; i < struct_offset; ++i) tokens.HRAPL_Take();
                 tokens.HRAPL_Take();
-                HRAPL_DeclareStruct(tokens, program, type->second, program);
+                HRAPL_DeclareStruct(tokens, program, type->second, program, type->first, global_struct, persistent_struct);
                 continue;
             }
             const bool case_label = head == "CASE" || head == "DEFAULT";
@@ -1893,7 +2055,7 @@ Program HRAPL_Compile(std::string_view source, std::size_t token_limit) {
             }
             if (HRAPL_DeclarationType(head)) {
                 tokens.HRAPL_Take();
-                HRAPL_Declaration(head, tokens, program, program);
+                HRAPL_Declaration(head, tokens, program, program, false, in_d, inherited);
                 continue;
             }
             if (head == "AXISDEF") {
@@ -1919,6 +2081,13 @@ Program HRAPL_Compile(std::string_view source, std::size_t token_limit) {
                 tokens.HRAPL_Take();
                 Autoroutine autoroutine{program.lines.size(), {}};
                 HRAPL_Expression(tokens, program, autoroutine.condition);
+                for (const auto& term : autoroutine.condition) {
+                    if (term.op == Op::routine_call) HRAPL_Invalid("ON condition cannot suspend");
+                    if (term.strings) {
+                        HRAPL_ValidateDisplayStrings(term.strings->left);
+                        HRAPL_ValidateDisplayStrings(term.strings->right);
+                    }
+                }
                 program.autoroutines.push_back(std::move(autoroutine));
                 line.commands.push_back({Kind::autoroutine_header, 0, {}, number});
                 tokens.HRAPL_Accept(";");
@@ -1942,7 +2111,7 @@ Program HRAPL_Compile(std::string_view source, std::size_t token_limit) {
             if (!tokens.HRAPL_AtEnd()) HRAPL_Invalid("unexpected token: " + std::string(tokens.HRAPL_Peek()));
             program.lines.push_back(std::move(line));
         } catch (const std::runtime_error& error) {
-            HRAPL_Invalid("line " + std::to_string(number) + ": " + error.what());
+            HRAPL_Invalid(std::string(in_d ? "D-Buffer line " : "line ") + std::to_string(number) + ": " + error.what());
         }
     }
     if (program.active_fast_function) {
@@ -1958,8 +2127,17 @@ Program HRAPL_Compile(std::string_view source, std::size_t token_limit) {
     if (group) HRAPL_Invalid("line " + std::to_string(group->number) + ": unclosed BLOCK");
     if (!blocks.empty())
         HRAPL_Invalid("line " + std::to_string(program.lines[blocks.back().pc].number) + ": unclosed block");
-    if (program.lines.empty()) HRAPL_Invalid("no executable lines");
+    if (program.active_routine) HRAPL_Invalid("line " + std::to_string(number) + ": unclosed function");
+    for (const auto& f : program.routines)
+        if (!f.entry) HRAPL_Invalid("line " + std::to_string(f.declaration) + ": undefined function " + f.name);
+    if (program.lines.size() == program.entry) HRAPL_Invalid("no executable lines");
     for (auto& line : program.lines) {
+        if (!program.routines.empty()) {
+            try { HRAPL_LowerCalls(program, line); }
+            catch (const std::runtime_error& e) {
+                HRAPL_Invalid("line " + std::to_string(line.number) + ": " + e.what());
+            }
+        }
         for (auto& command : line.commands) {
             if (command.kind == Kind::matrix)
                 program.matrix_workspace = std::max(program.matrix_workspace, HRAPL_MatrixWorkspace(command, program));

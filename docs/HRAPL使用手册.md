@@ -1,23 +1,48 @@
 # HRAPL 使用手册
 
-源码基线 `f888a09`。核对日期 2026-12-09。
+更新于 2026-12-15。适用于本工程的 C++17 解释器和单脚本原生代码生成器。
 
 HRAPL 提供 C++ Buffer 调度、脚本解释执行、原生 C++ 生成和轴控宿主桥接。本文中的 ACSPL+ 指 ACS Motion Control 的原厂语言 v3.14。示例按所在章节使用，完整脚本以 `STOP` 结束。
 
 ## 目录
 
+- [快速验证](#快速验证)
 - [宿主接口](#宿主接口)
+- [公共声明和跨周期调用](#公共声明和跨周期调用)
 - [脚本语法](#脚本语法)
 - [数值、数组与矩阵函数](#数值数组与矩阵函数)
 - [轴控指令和宿主桥接](#轴控指令和宿主桥接)
 - [轴变量和系统时间](#轴变量和系统时间)
-- [ACSPL+ 迁移差异](#acspl-迁移差异)
+- [系统变量读写](#系统变量读写)
+- [ACSPL+ 迁移差异](#migration)
+
+## 快速验证
+
+从项目根目录执行。多配置生成器在可执行文件路径中加上 `Release/`。Windows 的可执行文件带 `.exe` 后缀。
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+cmake --build build --config Release
+ctest --test-dir build -C Release --output-on-failure
+./build/HRAPL_Test run examples/routines.pro
+./build/HRAPL_Test run examples/system_variables.pro
+./build/HRAPL_Test run examples/producer.pro --dbuffer examples/shared.dbuf
+```
+
+| 示例 | 如何判断结果 |
+|---|---|
+| [结构体和跨周期调用](../examples/routines.pro) | 最后打印 `result=16.5 count=2`，两次 WAIT 均能继续。 |
+| [系统变量](../examples/system_variables.pro) | 日志中出现轴号、位号和写入值。最后 `PERIOD=1`，单脚本 `STATE=0`，设备读值均为 0。 |
+| [公共声明](../examples/shared.dbuf) 和 [写入方](../examples/producer.pro) | 新上下文首次运行结束时 `SEQ=3`、`STARTS=11`、`CURRENT.VALUE=2.5`。 |
+| [读取方](../examples/consumer.pro) | 与写入方放在同一 ACSPL 对象中交替调用 RT，最终 `received=5`。单独启动会等待 `count` 达到 3。 |
+
+设备桥接默认打印请求，无法驱动电机或读到真实电平。需要查看脚本编译结果时可先执行 `HRAPL_Test check`。只有 C++ 宿主工程管理多个 Buffer，单独运行两次 CLI 不共享数据。
 
 ## 宿主接口
 
 应用包含 `include/ACSPL.hpp`，并通过 `target_link_libraries(my_app PRIVATE ACSPL::ACSPL)` 链接 HRAPL 静态库。宿主串行调用同一个 `ACSPL` 对象，在每个调度周期更新输入、调用 `RT(id)`，再读取该周期的状态和输出。一个对象可以管理多个 Buffer，各 Buffer 的局部变量、执行位置和调试状态独立。
 
-`include/ACSPL.hpp` 提供 28 个普通类方法、构造和析构各 1 个，以及 1 个命名空间内的宿主回调设置函数，共 31 个可用 C++ 接口。生成的 `acspl.h` 提供另外 2 个 C 入口。`functions/ACSPLHostFunctions.hpp` 单独声明 63 个 C 链接桥接函数，供脚本执行器与数值、轴控宿主实现对接。
+`include/ACSPL.hpp` 提供 30 个普通类方法、构造和析构各 1 个，以及 1 个命名空间内的宿主回调设置函数，共 33 个可用 C++ 接口。生成的 `acspl.h` 提供另外 2 个 C 入口。`functions/ACSPLHostFunctions.hpp` 单独声明 82 个 C 链接桥接函数，供脚本执行器与数值、轴控宿主实现对接。
 
 ### 对象、编译和执行许可
 
@@ -31,6 +56,8 @@ HRAPL 提供 C++ Buffer 调度、脚本解释执行、原生 C++ 生成和轴控
 | `ACSPL& operator=(const ACSPL&) = delete;` | 对象禁止复制赋值。各控制器由宿主分别创建和管理。 |
 | `void HRAPL_Initialize(std::size_t max_line_tokens = 128, Clock clock = nullptr);` | `controller.HRAPL_Initialize(640);` 清空全部 Buffer 和诊断，设置普通单行或整个 `BLOCK` 的词法单元上限，并重置 `TIME` 的起点。上限必须大于 0。时钟为空时使用主机单调时钟。 |
 | `void HRAPL_AddBuffer(BufferId id, const std::string& path);` | `controller.HRAPL_AddBuffer(id, "host-demo.pro");` 从 UTF-8 路径读取源码快照，注册为 `not_compiled`。重号或文件读取失败会抛出异常，读取失败时注册表保持原样。脚本编辑后需要重新载入快照。 |
+| `void HRAPL_AddDBuffer(const std::string& path);` | `controller.HRAPL_AddDBuffer("examples/shared.dbuf");` 在首次编译之前加载一份 UTF-8 文件快照。没有编号，不调 RT。重复加载、已有编译结果或读取失败时抛出异常。语法错误通过后续编译的 HRAPL_GetFault 查询。 |
+| `void HRAPL_DeclareGlobal(const std::string& declaration);` | `controller.HRAPL_DeclareGlobal("GLOBAL INT serialNumber = 6");` 登记一行全局变量声明，模拟终端持久变量。登记时检查声明，错误抛出异常。后续编译生效，已有 Buffer 需重新编译。 |
 | `void HRAPL_CompileBuffer(BufferId id);` | `controller.HRAPL_CompileBuffer(id);` 对应 `#C`。编译停止的 Buffer，核对与其他已编译 Buffer 的 `GLOBAL` 声明。成功时采用新的编译结果并初始化局部变量，失败时保留原结果。调用后检查 `HRAPL_GetFault(id)`。 |
 | `void HRAPL_CompileProject();` | `controller.HRAPL_CompileProject();` 在所有 Buffer 停止时批量编译并链接 `GLOBAL`。仅全部成功时替换工程编译结果。任一失败时保留原有执行状态和变量，逐个查询已注册编号以定位错误。 |
 | `void HRAPL_EnableBuffer(BufferId id);` | `controller.HRAPL_EnableBuffer(id);` 给予执行许可。新增 Buffer 默认允许执行。重新启用挂起的 Buffer 后可显式调用 `HRAPL_ResumeBuffer(id)`。 |
@@ -172,7 +199,7 @@ void HRAPL_RemoveEnableExample() {
 
 `ctx.vars[ACSPL_VAR_READY]` 可用生成的槽位常量写入输入。槽位常量名称与脚本变量对应，`INT` 槽应写入 int32 范围内的整数。读取 `ctx.source_line` 和 `ctx.error` 定位故障。`ctx.move_count` 为 1 时 `ctx.move` 有有效单轴 `PTP` 输出，`ctx.interrupt_count` 为该周期的中断次数。发生故障时返回的运动和中断计数清零，当前周期已执行的赋值和宿主调用可能已经生效。`STOP` 返回 `ACSPL_DONE`。含 `ON` 的脚本在正常结束后继续周期调用时仍可扫描自动例程条件。
 
-`budget_ns` 是单次原生 `ACSPL_RT` 执行预算，单位为纳秒。有效时钟配合零预算可记录 `last_ns`、`peak_ns` 而不检查超时。超出非零预算后在当前执行单元返回时锁存 `ACSPL_OVERRUN`，提前发生的数值故障优先记录。`ACSPL_NUMERIC` 包括除零、非有限值和整数越界，`ACSPL_CALL_STACK` 表示子程序栈错误，`1117` 表示正常执行流直接到达 `ON`，`1208`、`1209` 分别表示 `FASTCALL` 路径缺少 `RET` 和直接进入函数定义，`3114` 表示执行到末尾仍未执行 `STOP`。计时预算覆盖被调度的脚本执行工作，实际总线周期还要计入通信、采样和主机应用的开销。
+`budget_ns` 是单次原生 `ACSPL_RT` 执行预算，单位为纳秒。有效时钟配合零预算可记录 `last_ns`、`peak_ns` 而不检查超时。超出非零预算后在当前执行单元返回时锁存 `ACSPL_OVERRUN`，提前发生的数值故障优先记录。`ACSPL_NUMERIC` 包括除零、非有限值和整数越界，`ACSPL_CALL_STACK` 表示子程序栈错误，`1117` 表示正常执行流直接到达 `ON`，`1208`、`1209` 分别表示函数路径缺少 `RET` 和直接进入 FASTCALL 定义，`3114` 表示执行到末尾仍未执行 `STOP`。计时预算覆盖被调度的脚本执行工作，实际总线周期还要计入通信、采样和主机应用的开销。
 
 ```c
 #include "acspl.h"
@@ -213,115 +240,1343 @@ HRAPL_Test debug SOURCE [--set NAME=VALUE] [--max-ticks N] [--max-line-tokens N]
 | `run` | `HRAPL_Test run host-demo.pro --set ready=1` 模拟周期执行并打印源码行、状态及最终变量。退出码 `0` 为完成，`1` 为错误，`2` 为无定时器的等待输入，`3` 为达到周期上限。 |
 | `debug` | `HRAPL_Test debug host-demo.pro --max-ticks 60` 进入交互调试。`break 4` 在可执行行设断点，`continue` 继续，`step` 执行一个周期，`where` 看下一执行位置，`list` 列执行行和断点，`delete 4` 删除断点，`vars` 列标量，`print ready` 和 `set ready 1` 读写数值，`help` 显示帮助，`quit` 结束会话。 |
 
-`--max-line-tokens` 默认 `128`，参数必须为正整数。`--max-ticks` 默认 `10000`，适用于 `run` 和调试器每次 `continue`。`--set NAME=VALUE` 可重复给出，运行和调试入口在脚本开始前依次写入数值变量。仓库的 `examples/axis_motion.pro` 有一行组合了多条赋值，使用该脚本做 CLI 检查、生成或运行时可显式加 `--max-line-tokens 640`。
+四种模式均可附加 `--dbuffer 文件路径`。例如 `HRAPL_Test compile examples/producer.pro build/generated --dbuffer examples/shared.dbuf`，生成结果只含当前脚本及其公共声明。
+
+`--max-line-tokens` 默认 `128`，参数必须为正整数。`--max-ticks` 默认 `10000`，适用于 `run` 和调试器每次 `continue`。`--set NAME=VALUE` 可重复给出，运行和调试入口在脚本开始前依次写入数值变量。遇到分号组合长行或较长的 BLOCK 时，可显式加 `--max-line-tokens 640`。
+
+## 公共声明和跨周期调用
+
+### 共享数据的生命周期
+
+D-Buffer 是一份公共声明文件，先于普通脚本解析。文件中可包含轴别名、全局变量、结构体及函数。顶层不能写运动、赋值、STOP 或 ON。HRAPL 不预置 X、Y 等轴名，实际项目可在 D-Buffer 声明，随后直接使用。修改文件后须重新加载源码快照。
+
+| 数据 | 作用范围 | 保留到何时 |
+|---|---|---|
+| 普通局部变量 | 本 Buffer | STOP 后保留。重新编译时按初值创建，ClearBufferVariables 直接清零。 |
+| GLOBAL | 同一个 ACSPL 对象中链接的 Buffer | 单独重编译时可沿用其他已编译 Buffer 的共享值。整工程重编译成功后按初值重新建立。 |
+| GLOBAL STATIC | D-Buffer 声明，同一对象共享 | 取消编译、重编译和再次启动后保留。重新初始化、销毁对象或退出进程后丢失。 |
+| HRAPL_DeclareGlobal | 宿主登记，后续编译导入 | 和 STATIC 一样保存在内存里。未连接控制器终端，未实现 #VGV 和闪存。 |
+| 形参和函数局部变量 | 当前函数调用 | 标量按值传入，局部声明执行时初始化。REF 和结构体直接访问调用者的存储。 |
+
+**公共文件** `examples/shared.dbuf`
+
+```acspl
+! D-Buffer 只声明公共对象，不执行主程序。
+AXISDEF FeedAxis = 0
+GLOBAL INT count
+GLOBAL STATIC INT starts = 10
+GLOBAL STRING message(16)
+GLOBAL REAL samples(2)
+STRUCT Reading {
+    REAL value
+    VOID increase(REAL stepSize) {
+        value = value + stepSize
+        RET
+    }
+}
+GLOBAL Reading current
+INT nextCount(INT stepSize) {
+    WAIT 1
+    count = count + stepSize
+    RET count
+}
+```
+
+**Buffer 0** 写入共享数据，并调用一次包含 WAIT 的公共函数。
+
+```acspl
+INT seq
+starts = starts + 1
+message = "ok"
+current.increase(2.5)
+samples(FeedAxis) = current.value
+seq = nextCount(3)
+STOP
+```
+
+**Buffer 1** 读取另一个 Buffer 的状态。前三行查询发生在不同周期，每一行得到当时的状态。
+
+```acspl
+INT running, compiled, suspended
+REAL received
+running = PST(0).#RUN
+compiled = PST(0).#COMPILED
+suspended = PST(0).#SUSPEND
+TILL count >= 3
+IF message = "ok"
+    received = samples(FeedAxis) + current.value
+END
+STOP
+```
+
+### C++ 双 Buffer 运行示例
+
+宿主每周期分别调用两次 RT。这里用仿真时钟，每轮增加 1 ms，便于重复验证 WAIT。换成实际总线时可传入自己的单调纳秒时钟。示例用 GetFault 检查编译和运行失败，另用异常处理文件与参数错误。
+
+```cpp
+#include "ACSPL.hpp"
+#include <iostream>
+#include <stdexcept>
+
+static std::uint64_t nowNs = 0;
+static std::uint64_t HRAPL_ExampleClock() { return nowNs; }
+
+int main() try {
+    ACSPL controller;
+    controller.HRAPL_Initialize(128, HRAPL_ExampleClock);
+    controller.HRAPL_AddDBuffer("examples/shared.dbuf");
+    controller.HRAPL_DeclareGlobal("GLOBAL INT serialNumber = 6");
+    controller.HRAPL_AddBuffer(0, "examples/producer.pro");
+    controller.HRAPL_AddBuffer(1, "examples/consumer.pro");
+    controller.HRAPL_CompileProject();
+    auto check = [&](unsigned id) {
+        const auto error = controller.HRAPL_GetFault(id);
+        if (!error.empty()) throw std::runtime_error(error);
+    };
+    check(0);
+    check(1);
+    controller.HRAPL_StartBuffer(0);
+    controller.HRAPL_StartBuffer(1);
+    for (unsigned cycle = 0; cycle < 100; ++cycle) {
+        nowNs += 1000000;
+        auto a = controller.RT(0);
+        auto b = controller.RT(1);
+        check(0);
+        check(1);
+        if (a.status == ACSPL::Status::compiled && b.status == ACSPL::Status::compiled) {
+            const double received = controller.HRAPL_GetVariableValue(1, "received");
+            std::cout << received << std::endl;
+            return received == 5 ? 0 : 1;
+        }
+    }
+    return 2;
+} catch (const std::exception& error) {
+    std::cerr << error.what() << std::endl;
+    return 1;
+}
+```
+
+### 方法、引用和普通函数
+
+普通函数可先写签名，在主程序 STOP 后补定义。左花括号跟在签名后，右花括号独占一行。方法可以在 STRUCT 内直接定义，也可以先声明，随后用 `类型名::方法名` 实现。请将所有字段放在方法之前。
+
+```acspl
+! 成员方法、整结构引用、标量引用、跨周期嵌套返回。
+STRUCT Counter {
+    INT value
+    REAL samples(2)
+    VOID addValue(INT delta) {
+        value = value + delta
+        RET
+    }
+    REAL total()
+}
+REAL Counter::total() {
+    RET value + samples(1)
+}
+VOID collect(Counter target, INT REF n)
+REAL compute(Counter item)
+Counter meter
+INT count
+REAL result
+meter.addValue(2)
+collect(meter, count)
+result = compute(meter) + meter.total()
+DISP "result=%g count=%d", result, count
+STOP
+VOID collect(Counter target, INT REF n) {
+    LOOP 2
+        n = n + 1
+        target.addValue(n)
+        WAIT 1
+    END
+    target.samples(1) = 0.5
+    RET
+}
+REAL compute(Counter item) {
+    REAL factor = 2
+    TILL item.value >= 5
+    RET item.total() * factor
+}
+```
+
+`meter.addValue(2)` 先写入 2。`collect` 通过引用依次加 1 和 2，最终 `meter.value=5`、`count=2`。数组元素 `samples(1)` 为 0.5，`total()` 得到 5.5。`compute` 返回 11，最后的和为 16.5。
+
+| 选择 | 调用方法 | 执行与限制 |
+|---|---|---|
+| 普通函数 | `result = twice(3)` | 调用时保存返回位置，之后各行按 RT 周期推进，RET 后回到调用点继续。允许在函数体使用循环、WAIT、TILL 和嵌套调用。 |
+| FASTCALL | `result = Twice(3)` | 当前周期内执行完。函数体不能调用其他脚本函数，禁止等待、循环、DISP 和整结构形参。 |
+| 标签子程序 | `CALL CollectData` | 通过 RET 恢复调用点。通过 Buffer 变量交换数据，无签名和返回表达式。 |
+
+普通函数和 CALL 共用 32 层返回栈。普通函数按函数分配参数与局部槽位，递归和同一函数重入会报错。自动例程执行时也应避开尚未返回的同一函数。普通函数内的局部声明限 INT 和 REAL 标量，不能用 GOTO 或 CALL 跳到外部标签。普通函数不能直接放在 TILL 或 ON 的条件中。需要打印返回值时，先保存到变量再交给 DISP。
+
+同一表达式中的跨周期调用会先执行并暂存返回值，再计算余下表达式。涉及自增或引用修改时，建议拆成多行，明确每一步的取值时刻。
 
 ## 脚本语法
 
-表中列出编译器支持的写法。标为部分实现的条目以说明所列的边界为准。脚本数值赋值与宿主变量写入采用各自的类型转换规则。
+各示例独立使用。标有文件名的代码分别保存。跨 Buffer 示例需要 C++ 宿主调度，通信终端缺项见末尾的迁移差异。
+
+**源码书写**　[程序行与分号](#syntax-7)、[行尾注释与空行](#syntax-8)、[标识符与保留字](#syntax-9)、[关键字与名称大小写](#syntax-10)、[源码编码与词法预算](#syntax-11)、[轴号与轴组参数](#syntax-12)、[AXISDEF 轴名别名](#syntax-13)
+
+**数据类型与作用域**　[INT 与 REAL 声明](#syntax-14)、[REAL 到 INT 赋值](#syntax-15)、[编译期初值](#syntax-16)、[数值 CONST](#syntax-17)、[LOCAL 与默认 Buffer 作用域](#syntax-18)、[GLOBAL 数值和字符串](#syntax-19)、[D-Buffer 公共声明区](#syntax-20)、[终端持久全局变量](#syntax-21)、[STATIC 持久存储](#syntax-22)、[普通变量赋值](#syntax-23)
+
+**数组、矩阵、结构体与字符串**　[一维、二维数组声明和下标](#syntax-24)、[数组维度 DIM1 与 DIM2](#syntax-25)、[系统数组后缀索引](#syntax-26)、[STRUCT 类型和字段](#syntax-27)、[STRUCT 实例与点号访问](#syntax-28)、[STRUCT 数组与嵌套数组](#syntax-29)、[STRUCT 成员函数与整结构传递](#syntax-30)、[STRING 与 STRING 数组](#syntax-31)、[STRING 拼接与比较](#syntax-32)、[MATRIX 二维数据](#syntax-34)、[MATRIX 运算符与执行粒度](#syntax-35)
+
+**数值与位表达式**　[十进制、十六进制与二进制常量](#syntax-36)、[ASCII 字符常量](#syntax-37)、[算术和优先级](#syntax-38)、[比较与条件组合](#syntax-39)、[按位与、或、异或及移位](#syntax-40)、[一元负号、位取反、逻辑非](#syntax-41)、[INT 后置自增](#syntax-42)、[用户整数选位和位赋值](#syntax-43)、[系统状态命名位与系统 I/O](#syntax-44)
+
+**流程控制与同步**　[IF、ELSEIF、ELSE、END](#syntax-45)、[行内 IF](#syntax-46)、[WHILE 与 END](#syntax-47)、[LOOP 与 END](#syntax-48)、[SWITCH、CASE、DEFAULT](#syntax-49)、[BLOCK 与 END](#syntax-50)、[标签与 GOTO](#syntax-51)、[CALL 与子程序 RET](#syntax-52)、[WAIT 延时](#syntax-53)、[TILL 条件等待及超时](#syntax-54)、[TIME 时基](#syntax-55)、[ON 与自动例程 RET](#syntax-56)、[STOP 本 Buffer](#syntax-57)、[DISP 标量与格式化](#syntax-58)、[INTERRUPT 宿主事件](#syntax-59)
+
+**程序与 Buffer**　[START 指定入口](#syntax-60)、[START/s 模拟开关](#syntax-61)、[STOP 带 Buffer 编号与 STOPALL](#syntax-62)、[PAUSE 与 RESUME](#syntax-63)、[ENABLEON 与 DISABLEON](#syntax-64)、[公共 Buffer 状态与 PST](#syntax-65)
+
+**自定义函数**　[普通跨周期脚本函数](#syntax-66)、[FASTCALL 声明、定义与调用](#syntax-67)、[INT、REAL、VOID 返回和 RET](#syntax-68)、[REF 引用参数](#syntax-69)、[数组与复合形参](#syntax-70)、[函数可见性与 D-Buffer 全局函数](#syntax-71)
+
+**终端、调试与生成代码**　[本地 CLI 单步与断点](#syntax-76)、[CLI 检查、解释执行与原生代码](#syntax-77)、[跨 Buffer 源码与原生上下文边界](#syntax-78)、[宿主编译错误查询](#syntax-79)
 
 ### 源码书写
 
-| 语法 | 状态 | 用法与限制 | 示例 | 源码 |
-| --- | --- | --- | --- | --- |
-| 程序行与分号 | 已实现 | 执行单元内按顺序执行。等待或循环可跨周期，声明须独占一行。 | <code>INT a, b</code><br><code>a = 1; b = a + 2</code><br><code>STOP</code> | src/compiler.cpp:1520 |
-| 行尾注释与空行 | 已实现 | 引号外的 ! 开始注释。空行和注释没有执行周期，字符串中的 ! 原样保留。 | <code>INT count</code><br><code>count = 2 ! 初始计数</code><br><code>DISP &quot;Ready!&quot;</code><br><code>STOP</code> | src/compiler.cpp:79 |
-| 标识符与保留字 | 部分实现 | 名称接受 ASCII 字母或下划线开头。检查关键字及已注册的若干指令，但保留字集合未覆盖整套原厂词表。 | <code>INT counter1, _local</code><br><code>counter1 = 5</code><br><code>_local = counter1</code><br><code>STOP</code> | src/compiler.cpp:532 |
-| 关键字与名称大小写 | 部分实现 | HRAPL 的关键字、变量名和标签名都不区分大小写。字符串和 ASCII 字符常量保留原字节。 | <code>int Counter</code><br><code>counter = 2</code><br><code>COUNTER = Counter + 1</code><br><code>stop</code> | src/compiler.cpp:79 |
-| 源码编码与词法预算 | HRAPL 扩展 | 源码读取兼容 UTF-8 BOM 与 CRLF，宿主默认限制普通行或整个 BLOCK 为 128 个词法单元。 | <code>HRAPL_Test check program.pro --max-line-tokens 256</code> | src/compiler.cpp:1769 |
-| 轴号与轴组参数 | 部分实现 | 编译器支持 0～63 的轴号、AXISDEF 常量与括号轴组。单独的 INT 向量也可作支持该参数的轴指令的轴列表。可用参数规则见轴控目录。 | <code>AXISDEF X = 0, Y = 1</code><br><code>ENABLE (X,Y)</code><br><code>STOP</code> | src/compiler.cpp:874 |
-| AXISDEF 轴名别名 | 部分实现 | 在 Buffer 级定义 0～63 的常量，可逗号分隔多个定义，并可用于一般表达式。按本 Buffer 的符号表解析。 | <code>AXISDEF X = 0, Y = 1</code><br><code>INT axis_number</code><br><code>axis_number = Y</code><br><code>STOP</code> | src/compiler.cpp:1899 |
+<a id="syntax-7"></a>
+
+#### 程序行与分号
+
+执行单元内按顺序执行。等待或循环可跨周期，声明须独占一行。
+
+```acspl
+INT a, b
+a = 1; b = a + 2
+STOP
+```
+
+a 为 1，b 为 3。
+
+<a id="syntax-8"></a>
+
+#### 行尾注释与空行
+
+引号外的 ! 开始注释。空行和注释没有执行周期，字符串中的 ! 原样保留。
+
+```acspl
+INT count
+count = 2 ! 初始计数
+DISP "Ready!"
+STOP
+```
+
+打印 Ready!，count 为 2。
+
+<a id="syntax-9"></a>
+
+#### 标识符与保留字
+
+变量名以字母或下划线开头，后面可以使用字母、数字和下划线。HRAPL 检查关键字和已登记的系统变量，未覆盖全部原厂保留字。
+
+```acspl
+INT counter1, _local
+counter1 = 5
+_local = counter1
+STOP
+```
+
+_local 是用户起的变量名，值为 5。
+
+<a id="syntax-10"></a>
+
+#### 关键字与名称大小写
+
+**支持**　关键字不区分大小写，字符串和字符常量保留原大小写。
+
+**不支持**　用大小写区分变量或标签。Count 和 count 会被识别为同一名称。
+
+```acspl
+int Counter
+counter = 2
+COUNTER = Counter + 1
+stop
+```
+
+Counter 和 counter 指向同一变量，最终为 3。
+
+<a id="syntax-11"></a>
+
+#### 源码编码与词法预算
+
+源码读取兼容 UTF-8 BOM 与 CRLF，CLI 和无参 HRAPL_Initialize() 默认限制普通行或整个 BLOCK 为 128 个词法单元。仅构造对象时上限为 512。
+
+```text
+HRAPL_Test check program.pro --max-line-tokens 256
+```
+
+超过给定预算时，编译诊断包含行号。
+
+<a id="syntax-12"></a>
+
+#### 轴号与轴组参数
+
+**支持**　用整型变量、AXISDEF、括号轴组或适用的 INT 向量指定轴号。
+
+**不支持**　轴号超出 0～63。仅 ENABLE、DISABLE、HALT、KILL、FCLEAR、SPLIT 和 GO 接受 ALL。
+
+```acspl
+INT X = 0, Y = 1
+ENABLE (X,Y)
+STOP
+```
+
+默认打印目标轴 [0,1]。X、Y 是 INT，可在运行中重新赋值。
+
+<a id="syntax-13"></a>
+
+#### AXISDEF 轴名别名
+
+**支持**　在 D-Buffer 统一定义 0～63 的轴别名，也能在各 Buffer 中定义本地别名。
+
+**不支持**　运行时修改别名，或在普通 Buffer 中重复声明已导入的同名别名。
+
+```acspl
+AXISDEF X = 0, Y = 1
+INT axis_number
+axis_number = Y
+STOP
+```
+
+axis_number 为 1。给 Y 重新赋值会编译失败。
 
 ### 数据类型与作用域
 
-| 语法 | 状态 | 用法与限制 | 示例 | 源码 |
-| --- | --- | --- | --- | --- |
-| INT 与 REAL 声明 | 已实现 | 同一声明可列出多个同类型变量。INT 保存有符号 int32 范围内的值，REAL 保存有限 binary64。 | <code>INT count, mode</code><br><code>REAL position</code><br><code>position = 1.25</code><br><code>STOP</code> | src/compiler.cpp:604 |
-| REAL 到 INT 赋值 | 已实现 | 脚本普通赋值及数值初值使用最近整数，正负的半整数向远离零的方向取整，越界或非有限值报错。数值宿主写接口仍截去小数部分。 | <code>INT positive, negative</code><br><code>positive = 2.6</code><br><code>negative = -2.5</code><br><code>STOP</code> | src/runtime.cpp:543 |
-| 编译期初值 | 已实现 | 标量可使用单个数值或已声明常量。数组使用嵌套括号并检查元素数，字符串初值使用双引号。未指定值从零或空字符串开始。 | <code>INT mode = 2</code><br><code>REAL values(2)(2) = ((1,2),(3,4))</code><br><code>STRING title(8) = &quot;Ready&quot;</code><br><code>STOP</code> | src/compiler.cpp:577 |
-| 数值 CONST | 已实现 | 支持 INT CONST、REAL CONST 与 GLOBAL 常量。声明值可由常量表达式计算。常量不能作为赋值目标。 | <code>INT CONST N = 2 + 3</code><br><code>REAL CONST Scale = 0.5</code><br><code>REAL samples(N)</code><br><code>samples(0) = Scale</code><br><code>STOP</code> | src/compiler.cpp:622 |
-| LOCAL 与默认 Buffer 作用域 | 已实现 | 支持 LOCAL REAL 与 REAL LOCAL、默认局部以及省略类型的 LOCAL INT 默认写法。编译时建立 Buffer 私有存储。 | <code>LOCAL REAL offset</code><br><code>INT LOCAL count</code><br><code>REAL gain</code><br><code>count = 2</code><br><code>STOP</code> | src/compiler.cpp:604 |
-| GLOBAL 数值和字符串 | 部分实现 | C++ 工程按同名、同类型与同尺寸链接 INT、REAL、数组、MATRIX 或 STRING。变量共用首次链接的存储与初值，后续同名声明只核对形状和类型，GLOBAL CONST 还会比较数值。生成的单脚本上下文各自保存变量。 | <code>! Buffer 0 和 Buffer 1 均声明</code><br><code>GLOBAL INT sharedCounter</code><br><code>GLOBAL STRING state(16)</code><br><code>sharedCounter = sharedCounter + 1</code><br><code>STOP</code> | src/system.cpp:89 |
-| 普通变量赋值 | 已实现 | 支持向可写用户标量、数组元素、字段和字符串赋值。系统变量的能力另外按各自条目列出。 | <code>INT x</code><br><code>x = 4 + 2</code><br><code>STOP</code> | src/compiler.cpp:1436 |
+<a id="syntax-14"></a>
+
+#### INT 与 REAL 声明
+
+同一声明可列出多个同类型变量。INT 保存有符号 int32 范围内的值，REAL 保存有限 binary64。
+
+```acspl
+INT count, mode
+REAL position
+position = 1.25
+STOP
+```
+
+position 为 1.25，两个 INT 变量初值都是 0。
+
+<a id="syntax-15"></a>
+
+#### REAL 到 INT 赋值
+
+脚本普通赋值及数值初值使用最近整数，正负的半整数向远离零的方向取整，越界或非有限值报错。数值宿主写接口仍截去小数部分。
+
+```acspl
+INT positive, negative
+positive = 2.6
+negative = -2.5
+STOP
+```
+
+positive 为 3，negative 为 -3。
+
+<a id="syntax-16"></a>
+
+#### 编译期初值
+
+标量可使用单个数值或已声明常量。数组使用嵌套括号并检查元素数，字符串初值使用双引号。未指定值从零或空字符串开始。
+
+```acspl
+INT mode = 2
+REAL values(2)(2) = ((1,2),(3,4))
+STRING title(8) = "Ready"
+STOP
+```
+
+mode 为 2，values(1)(0) 为 3，title 为 Ready。
+
+<a id="syntax-17"></a>
+
+#### 数值 CONST
+
+支持 INT CONST、REAL CONST 与 GLOBAL 常量。声明值可由常量表达式计算。常量不能作为赋值目标。
+
+```acspl
+INT CONST N = 2 + 3
+REAL CONST Scale = 0.5
+REAL samples(N)
+samples(0) = Scale
+STOP
+```
+
+数组有 5 个元素，首项为 0.5。
+
+<a id="syntax-18"></a>
+
+#### LOCAL 与默认 Buffer 作用域
+
+支持 LOCAL REAL 与 REAL LOCAL、默认局部以及省略类型的 LOCAL INT 默认写法。编译时建立 Buffer 私有存储。
+
+```acspl
+LOCAL REAL offset
+INT LOCAL count
+REAL gain
+count = 2
+STOP
+```
+
+count 为 2，仅本 Buffer 可见。
+
+<a id="syntax-19"></a>
+
+#### GLOBAL 数值和字符串
+
+**支持**　从 D-Buffer 导入 GLOBAL，或按同名、同类型和同尺寸链接多个 Buffer。可共享数值、数组、矩阵、字符串及公共结构体字段。
+
+**不支持**　独立生成的原生上下文自动共享变量。
+
+```acspl
+! Buffer 0 和 Buffer 1 均声明
+GLOBAL INT sharedCounter
+GLOBAL STRING state(16)
+sharedCounter = sharedCounter + 1
+STOP
+```
+
+两个 Buffer 从初值 0 依次运行一次后，共享计数为 2。
+
+<a id="syntax-20"></a>
+
+#### D-Buffer 公共声明区
+
+**支持**　HRAPL_AddDBuffer(path) 载入一份公共声明。支持 GLOBAL、AXISDEF、STRUCT、普通函数和 FASTCALL，普通 Buffer 可直接引用。
+
+**不支持**　D-Buffer 顶层执行指令、ON、默认预置轴名和控制器闪存保存。
+
+```acspl
+! shared.dbuf
+GLOBAL INT count
+```
+
+```acspl
+! producer.pro
+count = count + 1
+STOP
+```
+
+两个文件分别保存后以 --dbuffer 运行，count 由 0 变为 1。
+
+<a id="syntax-21"></a>
+
+#### 终端持久全局变量
+
+**支持**　宿主调用 HRAPL_DeclareGlobal 注册一行 GLOBAL 声明。后续编译可见，值保留到重新初始化或销毁对象。
+
+**不支持**　原厂在线通信终端、#VGV 和进程退出后的保存。
+
+```cpp
+controller.HRAPL_DeclareGlobal(
+    "GLOBAL INT serialNumber = 6");
+```
+
+下次编译可读取 serialNumber，初值为 6。
+
+<a id="syntax-22"></a>
+
+#### STATIC 持久存储
+
+**支持**　D-Buffer 的 GLOBAL STATIC 在同一控制器对象中跨停止、取消编译和重新编译保留。
+
+**不支持**　在普通 Buffer 中声明 STATIC，也无法在重新初始化或断电后恢复旧值。
+
+```acspl
+! shared.dbuf
+GLOBAL STATIC INT starts = 10
+```
+
+```acspl
+! producer.pro
+starts = starts + 1
+STOP
+```
+
+首次运行后为 11，同一对象重编译再运行后为 12。
+
+<a id="syntax-23"></a>
+
+#### 普通变量赋值
+
+支持向可写用户标量、数组元素、字段和字符串赋值。系统变量的能力另外按各自条目列出。
+
+```acspl
+INT x
+x = 4 + 2
+STOP
+```
+
+x 为 6。
 
 ### 数组、矩阵、结构体与字符串
 
-| 语法 | 状态 | 用法与限制 | 示例 | 源码 |
-| --- | --- | --- | --- | --- |
-| 一维、二维数组声明和下标 | 已实现 | 尺寸须为正整数常量表达式。访问时检查每个下标是否为整数且在范围内。编译存储上限为每 Buffer 1048576 槽。 | <code>REAL sample(10), data(2)(3)</code><br><code>data(1)(2) = 5</code><br><code>sample(0) = data(1)(2)</code><br><code>STOP</code> | src/compiler.cpp:563 |
-| 数组维度 DIM1 与 DIM2 | 已实现 | 通过点号维度选择器获取编译期长度。对应维不存在时编译报错。 | <code>REAL data(2)(3)</code><br><code>INT rows, columns</code><br><code>rows = data.DIM1</code><br><code>columns = data.DIM2</code><br><code>STOP</code> | src/compiler.cpp:436 |
-| 系统数组后缀索引 | 宿主占位 | 已注册的轴查询允许相应索引写法，值由宿主桥接提供。默认打印查询并返回 0。 | <code>REAL pos</code><br><code>pos = FPOS0</code><br><code>pos = FPOS(0)</code><br><code>STOP</code> | src/compiler.cpp:266 |
-| STRUCT 类型和字段 | 部分实现 | 在当前脚本 Buffer 声明 STRUCT 类型，支持数字标量、数组、STRING 和已定义的嵌套类型。MATRIX 字段和递归类型不可用。 | <code>STRUCT Sample {</code><br><code>&nbsp;&nbsp;&nbsp;&nbsp;INT count</code><br><code>&nbsp;&nbsp;&nbsp;&nbsp;REAL trace(2)</code><br><code>}</code><br><code>Sample meas</code><br><code>STOP</code> | src/compiler.cpp:1816 |
-| STRUCT 实例与点号访问 | 已实现 | 按字段和下标读写，字段数据在声明时建立。标量、数组及一些常量初值可在类型定义时设置。 | <code>STRUCT Sample {</code><br><code>&nbsp;&nbsp;&nbsp;&nbsp;REAL trace(2)</code><br><code>}</code><br><code>Sample meas</code><br><code>meas.trace(1) = 7</code><br><code>STOP</code> | src/compiler.cpp:308 |
-| STRUCT 数组与嵌套数组 | 已实现 | 支持结构体实例的一维数组以及嵌套实例各自的下标。每个实例保有独立字段存储。 | <code>STRUCT Cell {</code><br><code>&nbsp;&nbsp;&nbsp;&nbsp;INT value</code><br><code>}</code><br><code>STRUCT Row {</code><br><code>&nbsp;&nbsp;&nbsp;&nbsp;Cell part(2)</code><br><code>}</code><br><code>Row items(2)</code><br><code>items(1).part(0).value = 5</code><br><code>STOP</code> | src/compiler.cpp:656 |
-| STRING 与 STRING 数组 | 已实现 | 每个字符串容量为 1～254 字节。超出容量的初始化或写入报错。公开数值变量接口不读写字符串，脚本可通过 DISP 输出。 | <code>STRING message(16), titles(8)(2) = (&quot;Hi&quot;,&quot;Bye&quot;)</code><br><code>message = titles(0)</code><br><code>STOP</code> | src/compiler.cpp:604 |
-| STRING 拼接与比较 | 部分实现 | 按字节区分大小写，支持拼接和整体比较括号。比较左侧单独用括号包住拼接子式的形态尚不支持。 | <code>STRING text(16), head(8) = &quot;Re&quot;, tail(8) = &quot;ady&quot;</code><br><code>INT ready</code><br><code>text = head + tail</code><br><code>ready = (text = &quot;Ready&quot;)</code><br><code>STOP</code> | src/compiler.cpp:396 |
-| MATRIX 二维数据 | 已实现 | 验证二维尺寸及初始化形状。矩阵可使用普通二维下标访问，按行连续存储。 | <code>MATRIX m(2)(2) = ((1,2),(3,4))</code><br><code>m(1)(0) = 10</code><br><code>STOP</code> | src/compiler.cpp:635 |
-| MATRIX 运算符与执行粒度 | 部分实现 | 重载 +、-、*、.*、/ 支持单个矩阵运算，矩阵乘标量时标量算式可加括号。编译检查形状，结果成功后写回。每条运算在一个执行单元完成。 | <code>MATRIX A(2)(2) = ((1,2),(3,4)), B(2)(2)</code><br><code>B = A .* A</code><br><code>B = B * (1 + 1)</code><br><code>STOP</code> | src/compiler.cpp:1321 |
+<a id="syntax-24"></a>
+
+#### 一维、二维数组声明和下标
+
+尺寸须为正整数常量表达式。访问时检查每个下标是否为整数且在范围内。编译存储上限为每 Buffer 1048576 槽。
+
+```acspl
+REAL sample(10), data(2)(3)
+data(1)(2) = 5
+sample(0) = data(1)(2)
+STOP
+```
+
+sample(0) 为 5。
+
+<a id="syntax-25"></a>
+
+#### 数组维度 DIM1 与 DIM2
+
+通过 .DIM1 和 .DIM2 获取编译期长度。一维向量的 DIM2 为 0，标量的 DIM1 为 1、DIM2 为 0。
+
+```acspl
+REAL data(2)(3)
+INT rows, columns
+rows = data.DIM1
+columns = data.DIM2
+STOP
+```
+
+rows 为 2，columns 为 3。
+
+<a id="syntax-26"></a>
+
+#### 系统数组后缀索引
+
+**支持**　已注册轴变量可用括号或数字后缀读取，如 FPOS(0) 和 FPOS0。
+
+**不支持**　读取真实反馈。查询只打印参数并返回 0。
+
+```acspl
+REAL pos
+pos = FPOS0
+pos = FPOS(0)
+STOP
+```
+
+两种写法都读取 0 号轴，默认值为 0。
+
+<a id="syntax-27"></a>
+
+#### STRUCT 类型和字段
+
+**支持**　在 D-Buffer 或本地定义数值、数组、STRING 和嵌套结构体字段。在 D-Buffer 可声明 GLOBAL 结构体实例。
+
+**不支持**　递归类型、MATRIX 字段。字段必须先于方法声明。
+
+```acspl
+STRUCT Sample {
+    INT count
+    REAL trace(2)
+}
+Sample meas
+STOP
+```
+
+meas 包含一个整数和两个实数。
+
+<a id="syntax-28"></a>
+
+#### STRUCT 实例与点号访问
+
+按字段和下标读写，字段数据在声明时建立。标量、数组及一些常量初值可在类型定义时设置。
+
+```acspl
+STRUCT Sample {
+    REAL trace(2)
+}
+Sample meas
+meas.trace(1) = 7
+STOP
+```
+
+meas.trace(1) 为 7。
+
+<a id="syntax-29"></a>
+
+#### STRUCT 数组与嵌套数组
+
+支持结构体实例的一维数组以及嵌套实例各自的下标。每个实例保有独立字段存储。
+
+```acspl
+STRUCT Cell {
+    INT value
+}
+STRUCT Row {
+    Cell part(2)
+}
+Row items(2)
+items(1).part(0).value = 5
+STOP
+```
+
+第二个 Row 中第一个 Cell 的 value 为 5。
+
+<a id="syntax-30"></a>
+
+#### STRUCT 成员函数与整结构传递
+
+**支持**　在类型内定义方法，或声明后用类型名::方法名实现。整体参数按引用传递，成员改动写回实例。
+
+**不支持**　自定义构造函数、以结构体数组元素调用方法或传递整个数组。
+
+```acspl
+STRUCT Box {
+    INT value
+    VOID bump() {
+        value = value + 1
+        RET
+    }
+}
+Box b
+b.bump()
+STOP
+```
+
+b.value 从 0 变成 1。
+
+<a id="syntax-31"></a>
+
+#### STRING 与 STRING 数组
+
+每个字符串容量为 1～254 字节。超出容量的初始化或写入报错。公开数值变量接口不读写字符串，脚本可通过 DISP 输出。
+
+```acspl
+STRING message(16), titles(8)(2) = ("Hi","Bye")
+message = titles(0)
+STOP
+```
+
+message 为 Hi。
+
+<a id="syntax-32"></a>
+
+#### STRING 拼接与比较
+
+**支持**　用 + 拼接，按字节区分大小写，用 = 或 <> 比较。可给整个比较加括号。
+
+**不支持**　只给比较左侧的拼接式加括号，如 (a+b)=c。可改写成 (a+b=c)。
+
+```acspl
+STRING text(16), head(8) = "Re", tail(8) = "ady"
+INT ready
+text = head + tail
+ready = (text = "Ready")
+STOP
+```
+
+text 为 Ready，ready 为 1。
+
+<a id="syntax-34"></a>
+
+#### MATRIX 二维数据
+
+验证二维尺寸及初始化形状。矩阵可使用普通二维下标访问，按行连续存储。
+
+```acspl
+MATRIX m(2)(2) = ((1,2),(3,4))
+m(1)(0) = 10
+STOP
+```
+
+第二行第一列改为 10。
+
+<a id="syntax-35"></a>
+
+#### MATRIX 运算符与执行粒度
+
+**支持**　单次矩阵运算可用 `+`、`-`、`*`、`.*`、`/`。编译检查尺寸，一次 RT 内完成并写回。
+
+**不支持**　通过 SETCONF(325,0,值) 设置阈值，将大矩阵运算分到多个周期。
+
+```acspl
+MATRIX A(2)(2) = ((1,2),(3,4)), B(2)(2)
+B = A .* A
+B = B * (1 + 1)
+STOP
+```
+
+B 的两行分别为 (2,8) 和 (18,32)。
 
 ### 数值与位表达式
 
-| 语法 | 状态 | 用法与限制 | 示例 | 源码 |
-| --- | --- | --- | --- | --- |
-| 十进制、十六进制与二进制常量 | 已实现 | 接受 E 指数、0X/0B 前缀。非十进制整数按 32 位字解析并解释符号位。 | <code>INT mask</code><br><code>REAL level</code><br><code>mask = 0x10 &#124; 0b0011</code><br><code>level = 2.5E-2</code><br><code>STOP</code> | src/compiler.cpp:1709 |
-| ASCII 字符常量 | 已实现 | 保留大小写和引号内的 !。一个字符对应 0～127 的 ASCII 值。 | <code>INT code</code><br><code>code = &#x27;A&#x27;</code><br><code>STOP</code> | src/compiler.cpp:1709 |
-| 算术和优先级 | 部分实现 | 表达式使用 binary64。支持 +、-、*、/ 和 %，除法和取模为真实数运算，除零和非有限结果报错。INT 赋值单独作转换。 | <code>REAL x, r</code><br><code>x = (1 + 2) * 2 / 3</code><br><code>r = 5.5 % 2</code><br><code>STOP</code> | src/runtime.cpp:232 |
-| 比较与条件组合 | 已实现 | 赋值和表达式中的等号由上下文区分。比较结果可用于算术、按位运算和分支。 | <code>INT result</code><br><code>result = (2 &lt;= 3) &amp; (4 &lt;&gt; 5)</code><br><code>STOP</code> | src/compiler.cpp:57 |
-| 按位与、或、异或及移位 | 已实现 | 二元 ~ 为异或。使用有符号 32 位字表示结果，右移做符号扩展，移位量须为 0～31 的整数。 | <code>INT mask</code><br><code>mask = ((0x10 &#124; 0b11) ~ 1) &lt;&lt; 1</code><br><code>STOP</code> | src/runtime.cpp:233 |
-| 一元负号、位取反、逻辑非 | 已实现 | 按原厂优先级先处理括号和选位，再处理一元运算。也接受一元正号。 | <code>INT mask, flag</code><br><code>mask = ~0x10</code><br><code>flag = ^0</code><br><code>STOP</code> | src/compiler.cpp:448 |
-| INT 后置自增 | 已实现 | 可单独执行或嵌入表达式。表达式使用自增前的值，目标支持 INT 标量、数组元素和字段。越界报错。 | <code>INT counter = 2, before</code><br><code>before = counter++</code><br><code>counter++</code><br><code>STOP</code> | src/compiler.cpp:429 |
-| 用户整数选位和位赋值 | 已实现 | 支持数字、命名常量及括号内的整数选位表达式。写位目标必须为 INT，其他位保持原值。 | <code>INT word, selected</code><br><code>word.(2 + 1) = 4</code><br><code>selected = word.3</code><br><code>STOP</code> | src/compiler.cpp:409 |
-| 系统状态命名位与系统 I/O | 部分实现 | 环境登记了常见轴状态位名。轴状态值由宿主入口提供，默认 0。原厂系统 I/O 如 OUT 位写入未在该编译器中实现。 | <code>INT moving</code><br><code>moving = MST(0).#MOVE</code><br><code>STOP</code> | src/compiler.cpp:272 |
+<a id="syntax-36"></a>
+
+#### 十进制、十六进制与二进制常量
+
+接受 E 指数、0X/0B 前缀。非十进制整数按 32 位字解析并解释符号位。
+
+```acspl
+INT mask
+REAL level
+mask = 0x10 | 0b0011
+level = 2.5E-2
+STOP
+```
+
+mask 为 19，level 为 0.025。
+
+<a id="syntax-37"></a>
+
+#### ASCII 字符常量
+
+保留大小写和引号内的 !。一个字符对应 0～127 的 ASCII 值。
+
+```acspl
+INT code
+code = 'A'
+STOP
+```
+
+code 为 65。
+
+<a id="syntax-38"></a>
+
+#### 算术和优先级
+
+**支持**　按优先级计算 +、-、*、/、%。使用双精度，赋给 INT 时再转换。除零报错。
+
+**不支持**　根据两个 INT 操作数自动切换为整数除法。在 HRAPL 中 5/2 得 2.5。
+
+```acspl
+REAL x, r
+x = (1 + 2) * 2 / 3
+r = 5.5 % 2
+STOP
+```
+
+x 为 2，r 为 1.5。
+
+<a id="syntax-39"></a>
+
+#### 比较与条件组合
+
+赋值和表达式中的等号由上下文区分。比较结果可用于算术、按位运算和分支。
+
+```acspl
+INT result
+result = (2 <= 3) & (4 <> 5)
+STOP
+```
+
+两个比较都成立，result 为 1。
+
+<a id="syntax-40"></a>
+
+#### 按位与、或、异或及移位
+
+二元 ~ 为异或。使用有符号 32 位字表示结果，右移做符号扩展，移位量须为 0～31 的整数。
+
+```acspl
+INT mask
+mask = ((0x10 | 0b11) ~ 1) << 1
+STOP
+```
+
+mask 为 36。二元 ~ 表示按位异或。
+
+<a id="syntax-41"></a>
+
+#### 一元负号、位取反、逻辑非
+
+按原厂优先级先处理括号和选位，再处理一元运算。也接受一元正号。
+
+```acspl
+INT mask, flag
+mask = ~0x10
+flag = ^0
+STOP
+```
+
+mask 为 -17，flag 为 1。
+
+<a id="syntax-42"></a>
+
+#### INT 后置自增
+
+可单独执行或嵌入表达式。表达式使用自增前的值，目标支持 INT 标量、数组元素和字段。越界报错。
+
+```acspl
+INT counter = 2, before
+before = counter++
+counter++
+STOP
+```
+
+before 为 2，counter 最终为 4。
+
+<a id="syntax-43"></a>
+
+#### 用户整数选位和位赋值
+
+支持数字、命名常量及括号内的整数选位表达式。写位目标必须为 INT，其他位保持原值。
+
+```acspl
+INT word, selected
+word.(2 + 1) = 4
+selected = word.3
+STOP
+```
+
+word 为 8，selected 为 1。普通 INT 位写入将非零值视作 1。
+
+<a id="syntax-44"></a>
+
+#### 系统状态命名位与系统 I/O
+
+**支持**　按名读取轴状态位和 MFLAGS，按数字或表达式读取 IN 和 OUT，写 OUT 或 MFLAGS 的整字或单个位。
+
+**不支持**　写入 IN。默认读数为 0，写入只打印，不驱动设备。
+
+```acspl
+INT inputBit
+inputBit = IN(0).3
+OUT(0).2 = inputBit
+STOP
+```
+
+默认读到 0，随后打印 OUT(0).2 = 0。
 
 ### 流程控制与同步
 
-| 语法 | 状态 | 用法与限制 | 示例 | 源码 |
-| --- | --- | --- | --- | --- |
-| IF、ELSEIF、ELSE、END | 已实现 | 支持多行、嵌套以及行内分支。条件为非零时成立。 | <code>INT mode = 1, result</code><br><code>IF mode = 0</code><br><code>&nbsp;&nbsp;&nbsp;&nbsp;result = 2</code><br><code>ELSEIF mode = 1</code><br><code>&nbsp;&nbsp;&nbsp;&nbsp;result = 5</code><br><code>ELSE</code><br><code>&nbsp;&nbsp;&nbsp;&nbsp;result = 9</code><br><code>END</code><br><code>STOP</code> | src/compiler.cpp:782 |
-| 行内 IF | 已实现 | 可插入以分号分隔的语句，同一行内用 END 收尾。条件或语句含易歧义括号时可改为多行写法。 | <code>INT n = 1</code><br><code>IF n = 1 n = 3; END</code><br><code>STOP</code> | src/compiler.cpp:1478 |
-| WHILE 与 END | 已实现 | 每轮重新求值。普通执行和 BLOCK 内的循环回跳均会保留位置供下一周期继续。 | <code>INT n</code><br><code>WHILE n &lt; 3</code><br><code>&nbsp;&nbsp;&nbsp;&nbsp;n++</code><br><code>END</code><br><code>STOP</code> | src/compiler.cpp:782 |
-| LOOP 与 END | 已实现 | 入口计算次数，按最近整数转换。运行时按调用层保存循环状态。 | <code>INT n</code><br><code>LOOP 3</code><br><code>&nbsp;&nbsp;&nbsp;&nbsp;n++</code><br><code>END</code><br><code>STOP</code> | src/runtime.cpp:585 |
-| SWITCH、CASE、DEFAULT | 已实现 | 要求 INT 选择表达式和互不重复的 INT 常量分支。DEFAULT 可省略。分支 END 与 SWITCH 的 END 各自收尾。 | <code>INT mode = 1, result</code><br><code>SWITCH mode</code><br><code>CASE 1:</code><br><code>&nbsp;&nbsp;&nbsp;&nbsp;result = 5</code><br><code>END</code><br><code>DEFAULT:</code><br><code>&nbsp;&nbsp;&nbsp;&nbsp;result = 9</code><br><code>END</code><br><code>END</code><br><code>STOP</code> | src/compiler.cpp:759 |
-| BLOCK 与 END | 部分实现 | 支持普通命令和 IF、WHILE、LOOP、SWITCH。等待或回跳携带内部位置跨周期。禁止嵌套 BLOCK、块内标签和声明。 | <code>INT n</code><br><code>BLOCK</code><br><code>&nbsp;&nbsp;&nbsp;&nbsp;n = 2</code><br><code>&nbsp;&nbsp;&nbsp;&nbsp;n = n + 3</code><br><code>END</code><br><code>STOP</code> | src/compiler.cpp:1860 |
-| 标签与 GOTO | 已实现 | 标签在 Buffer 层级可前向引用。可把标签和命令写在同一行。编译时检查标签是否存在。 | <code>INT n</code><br><code>GOTO Report</code><br><code>n = 99</code><br><code>Report: n = 7</code><br><code>STOP</code> | src/compiler.cpp:1849 |
-| CALL 与子程序 RET | 已实现 | 只在同一 Buffer 调用，支持嵌套及回到同一行的下一条命令。调用层上限 32。 | <code>INT n</code><br><code>CALL AddOne; n = n + 2</code><br><code>STOP</code><br><code>AddOne:</code><br><code>n++</code><br><code>RET</code> | src/runtime.cpp:613 |
-| WAIT 延时 | 已实现 | 首次求值并记录截止条件，后续 RT 轮询，不阻塞等待。负时长触发错误。 | <code>WAIT 20</code><br><code>STOP</code> | src/runtime.cpp:431 |
-| TILL 条件等待及超时 | 已实现 | 条件未成立时保留当前命令，带超时的等待到期后继续。公开 Buffer 状态保持 running，可另查询等待标志。 | <code>INT ready</code><br><code>TILL ready = 1, 20</code><br><code>STOP</code> | src/runtime.cpp:635 |
-| TIME 时基 | 已实现 | 使用宿主单调时钟，同一个周期内的 TIME 读取一致。C++ 类从创建或初始化起计，生成 C 从 ACSPL_Init 起计。 | <code>REAL elapsed</code><br><code>elapsed = TIME</code><br><code>STOP</code> | src/runtime.cpp:207 |
-| ON 与自动例程 RET | 部分实现 | 条件由假变真时触发。已编译的空闲 Buffer 也可运行 ON，按源码顺序选择，例程执行期间不再嵌套触发。只支持 Buffer 层级的 ON。 | <code>INT ready, count</code><br><code>STOP</code><br><code>ON ready = 1</code><br><code>&nbsp;&nbsp;&nbsp;&nbsp;count++</code><br><code>RET</code> | src/runtime.cpp:476 |
-| STOP 本 Buffer | 已实现 | 无参数 STOP 完成当前 Buffer 的脚本，保留已编译代码、变量和调试设置。未执行 STOP 直接走到程序末尾触发 3114。 | <code>INT n</code><br><code>n = 1</code><br><code>STOP</code> | src/runtime.cpp:447 |
-| DISP 标量与格式化 | 部分实现 | 支持数值、STRING、宽度、精度和常见转义。输出发到宿主 stdout，宽度和精度上限 1024，拒绝脚本自定义函数作为参数。 | <code>STRING title(8) = &quot;Ready&quot;</code><br><code>DISP &quot;value=%.2f, state=%s&quot;, 1.25, title</code><br><code>STOP</code> | src/compiler.cpp:1222 |
-| INTERRUPT 宿主事件 | 部分实现 | 通过当前 RT 的中断计数交付给宿主。多条 INTERRUPT 在同一个周期累计，不模拟 ACS 通讯中断配置。 | <code>INTERRUPT; INTERRUPT</code><br><code>STOP</code> | src/runtime.cpp:700 |
+<a id="syntax-45"></a>
+
+#### IF、ELSEIF、ELSE、END
+
+支持多行、嵌套以及行内分支。条件为非零时成立。
+
+```acspl
+INT mode = 1, result
+IF mode = 0
+    result = 2
+ELSEIF mode = 1
+    result = 5
+ELSE
+    result = 9
+END
+STOP
+```
+
+执行 ELSEIF 分支，result 为 5。
+
+<a id="syntax-46"></a>
+
+#### 行内 IF
+
+可插入以分号分隔的语句，同一行内用 END 收尾。条件或语句含易歧义括号时可改为多行写法。
+
+```acspl
+INT n = 1
+IF n = 1 n = 3; END
+STOP
+```
+
+n 为 3。
+
+<a id="syntax-47"></a>
+
+#### WHILE 与 END
+
+每轮重新求值。普通执行和 BLOCK 内的循环回跳均会保留位置供下一周期继续。
+
+```acspl
+INT n
+WHILE n < 3
+    n++
+END
+STOP
+```
+
+n 达到 3 时退出。
+
+<a id="syntax-48"></a>
+
+#### LOOP 与 END
+
+入口计算次数，按最近整数转换。运行时按调用层保存循环状态。
+
+```acspl
+INT n
+LOOP 3
+    n++
+END
+STOP
+```
+
+执行三次自增，n 为 3。
+
+<a id="syntax-49"></a>
+
+#### SWITCH、CASE、DEFAULT
+
+要求 INT 选择表达式和互不重复的 INT 常量分支。DEFAULT 可省略。分支 END 与 SWITCH 的 END 各自收尾。
+
+```acspl
+INT mode = 1, result
+SWITCH mode
+CASE 1:
+    result = 5
+END
+DEFAULT:
+    result = 9
+END
+END
+STOP
+```
+
+进入 CASE 1，result 为 5。
+
+<a id="syntax-50"></a>
+
+#### BLOCK 与 END
+
+**支持**　块内可用 IF、WHILE、LOOP、SWITCH 和普通命令。等待或回跳时保留执行位置。
+
+**不支持**　嵌套 BLOCK，或在块内定义标签、声明变量。
+
+```acspl
+INT n
+BLOCK
+    n = 2
+    n = n + 3
+END
+STOP
+```
+
+两次赋值在一个执行单元内完成，n 为 5。
+
+<a id="syntax-51"></a>
+
+#### 标签与 GOTO
+
+标签在 Buffer 层级可前向引用。可把标签和命令写在同一行。编译时检查标签是否存在。
+
+```acspl
+INT n
+GOTO Report
+n = 99
+Report: n = 7
+STOP
+```
+
+跳过 99，n 为 7。
+
+<a id="syntax-52"></a>
+
+#### CALL 与子程序 RET
+
+只在同一 Buffer 调用，支持嵌套及回到同一行的下一条命令。调用层上限 32。
+
+```acspl
+INT n
+CALL AddOne; n = n + 2
+STOP
+AddOne:
+n++
+RET
+```
+
+子程序先加 1，返回同一行后再加 2，n 为 3。
+
+<a id="syntax-53"></a>
+
+#### WAIT 延时
+
+首次求值并记录截止条件，后续 RT 轮询，不阻塞等待。负时长触发错误。
+
+```acspl
+WAIT 20
+STOP
+```
+
+从首次执行 WAIT 起计时，满 20 ms 后继续。
+
+<a id="syntax-54"></a>
+
+#### TILL 条件等待及超时
+
+条件未成立时保留当前命令，带超时的等待到期后继续。公开 Buffer 状态保持 running，可另查询等待标志。
+
+```acspl
+INT ready
+TILL ready = 1, 20
+STOP
+```
+
+ready 为 1 或等待达到 20 ms 时继续。
+
+<a id="syntax-55"></a>
+
+#### TIME 时基
+
+使用宿主单调时钟，同一个周期内的 TIME 读取一致。C++ 类从创建或初始化起计，生成 C 从 ACSPL_Init 起计。
+
+```acspl
+REAL elapsed
+elapsed = TIME
+STOP
+```
+
+elapsed 为宿主时钟相对初始化时刻的毫秒数。
+
+<a id="syntax-56"></a>
+
+#### ON 与自动例程 RET
+
+**支持**　顶层 ON 在条件由假变真时触发，按源码顺序选择，RET 返回。已编译的空闲 Buffer 也能响应。
+
+**不支持**　在控制块内声明 ON，或在自动例程执行期间嵌套触发另一例程。
+
+```acspl
+INT ready, count
+STOP
+ON ready = 1
+    count++
+RET
+```
+
+在 C++ 宿主中持续调用 RT。将 ready 由 0 改为 1，count 增加 1，保持高电平不会反复触发。
+
+<a id="syntax-57"></a>
+
+#### STOP 本 Buffer
+
+无参数 STOP 完成当前 Buffer 的脚本，保留已编译代码、变量和调试设置。未执行 STOP 直接走到程序末尾触发 3114。
+
+```acspl
+INT n
+n = 1
+STOP
+```
+
+STOP 后仍能读取 n，值为 1。
+
+<a id="syntax-58"></a>
+
+#### DISP 标量与格式化
+
+**支持**　向宿主标准输出打印数值和 STRING，支持转义，宽度和精度上限均为 1024。
+
+**不支持**　用 DISPCH 选择通信通道，或将脚本自定义函数直接用作 DISP 参数。
+
+```acspl
+STRING title(8) = "Ready"
+DISP "value=%.2f, state=%s", 1.25, title
+STOP
+```
+
+打印 value=1.25, state=Ready。
+
+<a id="syntax-59"></a>
+
+#### INTERRUPT 宿主事件
+
+**支持**　宿主可读取本次 RT 的中断计数。同一周期的多条 INTERRUPT 累加。
+
+**不支持**　配置 ACS 通信中断或通过控制器通信通道发送中断事件。
+
+```acspl
+INTERRUPT; INTERRUPT
+STOP
+```
+
+该周期 TickResult.interrupts 为 2。
 
 ### 程序与 Buffer
 
-| 语法 | 状态 | 用法与限制 | 示例 | 源码 |
-| --- | --- | --- | --- | --- |
-| START 指定入口 | 部分实现 | C++ 工程要求目标 Buffer 已编译且允许执行。使用编译行号或标签，实际推进仍由宿主调用目标 Buffer 的 RT。单脚本生成接口不能跨 Buffer。 | <code>! 在 Buffer 0</code><br><code>START 1, Entry</code><br><code>STOP</code><br><code>! 在 Buffer 1 的独立文件</code><br><code>Entry: STOP</code> | src/system.cpp:166 |
-| START/s 模拟开关 | 部分实现 | 接受 /s 并从目标脚本起点执行 ACSPL 语句。项目未接入 G-Code 解释或设备模拟。 | <code>START/s 1</code><br><code>STOP</code> | src/system.cpp:168 |
-| STOP 带 Buffer 编号与 STOPALL | 部分实现 | C++ 工程中可停止指定目标或结束全部已登记 Buffer，保留编译结果。单脚本生成接口仅能控制自身，不能调度其他编号。 | <code>STOP 1</code><br><code>STOPALL</code> | src/system.cpp:186 |
-| PAUSE 与 RESUME | 部分实现 | C++ 工程按目标编号暂停或恢复，宿主仍负责周期调用。生成的独立程序不具备跨 Buffer 调度。 | <code>PAUSE 1</code><br><code>RESUME 1</code><br><code>STOP</code> | src/system.cpp:204 |
-| ENABLEON 与 DISABLEON | 部分实现 | C++ 工程接收指定 Buffer 编号，无参时应用于已登记的 Buffer。生成的独立程序仅能切换自身的自动例程。 | <code>DISABLEON (1)</code><br><code>ENABLEON (1)</code><br><code>STOP</code> | src/system.cpp:185 |
-| 公共 Buffer 状态与 PST | HRAPL 扩展 | C++ API 提供 not_compiled、compiled、running、suspended 及 PST 位掩码。未加载、未编译或断点挂起状态可周期调用 RT，位置不推进。 | <code>controller.HRAPL_GetStatus(0);</code><br><code>controller.HRAPL_GetProgramState(0);</code><br><code>controller.RT(0);</code> | include/ACSPL.hpp:95 |
+<a id="syntax-60"></a>
+
+#### START 指定入口
+
+**支持**　C++ 工程可从指定行或标签启动已编译且允许执行的 Buffer。宿主须继续调用目标的 RT。
+
+**不支持**　独立生成的单脚本启动其他 Buffer，或由 START 自动调度目标周期。
+
+```acspl
+! 在 Buffer 0
+START 1, Entry
+STOP
+```
+
+```acspl
+! Buffer 1
+Entry: STOP
+```
+
+目标 Buffer 必须已编译、已使能且停止。宿主下次调度 Buffer 1 时从 Entry 执行。
+
+<a id="syntax-61"></a>
+
+#### START/s 模拟开关
+
+**支持**　识别 START/s 并从目标脚本起点执行 ACSPL 语句。
+
+**不支持**　解释或模拟 G-Code。/s 不产生设备仿真效果。
+
+```acspl
+START/s 1
+STOP
+```
+
+从 Buffer 1 起点执行脚本。
+
+<a id="syntax-62"></a>
+
+#### STOP 带 Buffer 编号与 STOPALL
+
+**支持**　C++ 工程可停止指定或全部已登记的 Buffer，保留编译结果。
+
+**不支持**　独立生成的单脚本停止其他 Buffer。此时 STOPALL 只影响自身。
+
+```acspl
+STOP 1
+STOPALL
+```
+
+先停止 1 号 Buffer，随后停止全部 Buffer。
+
+<a id="syntax-63"></a>
+
+#### PAUSE 与 RESUME
+
+**支持**　C++ 工程可按编号挂起 Buffer，并从原位置恢复。恢复后由宿主继续调用 RT。
+
+**不支持**　独立生成的单脚本跨 Buffer 暂停或恢复其他程序。
+
+```acspl
+PAUSE 1
+RESUME 1
+STOP
+```
+
+目标须已运行，恢复后从挂起位置继续。
+
+<a id="syntax-64"></a>
+
+#### ENABLEON 与 DISABLEON
+
+**支持**　C++ 工程可按编号切换自动例程，无参时对全部已登记的 Buffer 生效。
+
+**不支持**　独立生成的单脚本切换其他 Buffer 的自动例程。
+
+```acspl
+DISABLEON (1)
+ENABLEON (1)
+STOP
+```
+
+先关后开 1 号 Buffer 的自动例程。
+
+<a id="syntax-65"></a>
+
+#### 公共 Buffer 状态与 PST
+
+C++ 工程中脚本 PST(id) 与 HRAPL_GetProgramState(id) 读取同一状态。断点挂起时 #RUN 和 #SUSPEND 同时置位。
+
+```acspl
+INT paused
+paused = PST(0).#SUSPEND
+STOP
+```
+
+查询被挂起的 0 号 Buffer 时返回 1。独立 CLI 默认读 0。
 
 ### 自定义函数
 
-| 语法 | 状态 | 用法与限制 | 示例 | 源码 |
-| --- | --- | --- | --- | --- |
-| FASTCALL 声明、定义与调用 | 部分实现 | 支持数值标量及同类型标量 REF，支持局部标量、IF、赋值、数值内置或桥接函数和 RET。当前不支持循环、WAIT/TILL、用户函数嵌套调用及结构成员方法。 | <code>INT result</code><br><code>INT FASTCALL Twice(INT x);</code><br><code>result = Twice(3)</code><br><code>STOP</code><br><code>INT FASTCALL Twice(INT x) {</code><br><code>&nbsp;&nbsp;&nbsp;&nbsp;RET x * 2</code><br><code>}</code> | src/compiler.cpp:1605 |
-| INT、REAL、VOID 返回和 RET | 已实现 | FASTCALL 的 INT 返回值转成有符号 32 位，REAL 返回有限双精度，VOID RET 不带值。执行路径不经过 RET 会产生故障。 | <code>REAL result</code><br><code>REAL FASTCALL Average(REAL a, REAL b);</code><br><code>result = Average(1,3)</code><br><code>STOP</code><br><code>REAL FASTCALL Average(REAL a, REAL b) {</code><br><code>&nbsp;&nbsp;&nbsp;&nbsp;RET (a + b) / 2</code><br><code>}</code> | src/compiler.cpp:1389 |
-| REF 引用参数 | 部分实现 | FASTCALL 要求匹配 INT 或 REAL 类型的命名标量。支持实参别名共享，拒绝字面量、数组、字符串和复合变量。 | <code>INT n = 1</code><br><code>VOID FASTCALL Bump(INT REF value);</code><br><code>Bump(n)</code><br><code>STOP</code><br><code>VOID FASTCALL Bump(INT REF value) {</code><br><code>&nbsp;&nbsp;&nbsp;&nbsp;value = value + 1</code><br><code>&nbsp;&nbsp;&nbsp;&nbsp;RET</code><br><code>}</code> | src/compiler.cpp:210 |
-| 函数可见性与 D-Buffer 全局函数 | 部分实现 | FASTCALL 在当前 Buffer 内登记并解析，可以前置声明。没有 D-Buffer 全局函数的定义与链接。 | <code>INT result</code><br><code>INT FASTCALL LocalValue(INT x);</code><br><code>result = LocalValue(2)</code><br><code>STOP</code><br><code>INT FASTCALL LocalValue(INT x) {</code><br><code>&nbsp;&nbsp;&nbsp;&nbsp;RET x + 1</code><br><code>}</code> | src/compiler.cpp:1605 |
+<a id="syntax-66"></a>
+
+#### 普通跨周期脚本函数
+
+**支持**　普通 INT、REAL、VOID 函数按周期执行，支持前置声明、局部数值标量、嵌套调用、循环、WAIT、TILL 和 RET。
+
+**不支持**　递归或同一函数重入、局部数组、在 ON 或 TILL 条件中调用跨周期函数。
+
+```acspl
+INT twice(INT n)
+INT result
+result = twice(3)
+STOP
+INT twice(INT n) {
+    WAIT 1
+    RET n * 2
+}
+```
+
+等待完成后 result 为 6。
+
+<a id="syntax-67"></a>
+
+#### FASTCALL 声明、定义与调用
+
+**支持**　单周期执行，支持数值标量、同型标量 REF、局部标量、赋值、IF、内置或桥接数值函数和 RET。
+
+**不支持**　循环、WAIT、TILL、嵌套调用用户函数和结构体成员方法。
+
+```acspl
+INT result
+INT FASTCALL Twice(INT x);
+result = Twice(3)
+STOP
+INT FASTCALL Twice(INT x) {
+    RET x * 2
+}
+```
+
+当前执行单元内 result 为 6。
+
+<a id="syntax-68"></a>
+
+#### INT、REAL、VOID 返回和 RET
+
+普通函数和 FASTCALL 都支持 INT、REAL、VOID。INT 结果四舍五入，VOID 使用空 RET。漏执行 RET 会触发故障。
+
+```acspl
+REAL result
+REAL FASTCALL Average(REAL a, REAL b);
+result = Average(1,3)
+STOP
+REAL FASTCALL Average(REAL a, REAL b) {
+    RET (a + b) / 2
+}
+```
+
+result 为 2。
+
+<a id="syntax-69"></a>
+
+#### REF 引用参数
+
+**支持**　普通函数和 FASTCALL 可用同类型标量 REF 修改调用者变量。普通函数还可按引用接收结构体。
+
+**不支持**　把字面量、不同类型或数组元素传给标量 REF。
+
+```acspl
+VOID bump(INT REF n)
+INT x = 1
+bump(x)
+STOP
+VOID bump(INT REF n) {
+    n = n + 1
+    RET
+}
+```
+
+x 被引用修改为 2。
+
+<a id="syntax-70"></a>
+
+#### 数组与复合形参
+
+**支持**　普通函数接收同类型结构体实例，直接读写其中的标量、固定长度数组和嵌套字段。
+
+**不支持**　单独的变长数组形参、结构体数组形参或 FASTCALL 的复合形参。
+
+```acspl
+STRUCT Box {
+    INT value
+}
+VOID setBox(Box obj)
+Box b
+setBox(b)
+STOP
+VOID setBox(Box obj) {
+    obj.value = 5
+    RET
+}
+```
+
+b.value 改为 5。
+
+<a id="syntax-71"></a>
+
+#### 函数可见性与 D-Buffer 全局函数
+
+**支持**　D-Buffer 定义普通函数或 FASTCALL，项目中的各 Buffer 可直接调用。普通 Buffer 的函数仅在本地可见。
+
+**不支持**　从原厂通信终端直接调用公共函数。
+
+```acspl
+! shared.dbuf
+INT twice(INT n) {
+    RET n * 2
+}
+```
+
+```acspl
+! producer.pro
+INT result
+result = twice(3)
+STOP
+```
+
+普通 Buffer 直接调用公共函数，result 为 6。
 
 ### 终端、调试与生成代码
 
-| 语法 | 状态 | 用法与限制 | 示例 | 源码 |
-| --- | --- | --- | --- | --- |
-| 本地 CLI 单步与断点 | HRAPL 扩展 | CLI debug 支持 break、delete、continue、step、where、print 等动作。C++ 接口在首次单步时定位首行，后续暂停状态下的单步请求由下一次 RT 推进一个单元。 | <code>HRAPL_Test debug program.pro</code><br><code>break 3</code><br><code>continue</code><br><code>where</code><br><code>step</code> | src/cli.cpp:103 |
-| CLI 检查、解释执行与原生代码 | HRAPL 扩展 | HRAPL_Test check 检查语法。run 解释执行。compile 生成 acspl.cpp / acspl.h 供 C++17 构建。生成上下文各自独立，大部分本地语言行为与解释器一致。 | <code>HRAPL_Test check program.pro</code><br><code>HRAPL_Test run program.pro</code><br><code>HRAPL_Test compile program.pro build/generated</code> | src/native.cpp:724 |
-| 跨 Buffer 源码与原生上下文边界 | 部分实现 | 跨 Buffer 指令和共享数据由 C++ 工程提供。原生生成件只包含静态单脚本，为同一脚本创建多个上下文时数据各自独立。 | <code>controller.HRAPL_AddBuffer(0, &quot;first.pro&quot;);</code><br><code>controller.HRAPL_AddBuffer(1, &quot;second.pro&quot;);</code><br><code>controller.HRAPL_CompileProject();</code> | src/native.cpp:572 |
-| 宿主编译错误查询 | HRAPL 扩展 | 编译失败后用 HRAPL_GetFault 读取 Buffer、路径、源码行和原因。批量编译在所有编译与链接成功后统一替换旧结果。 | <code>controller.HRAPL_CompileProject();</code><br><code>auto fault = controller.HRAPL_GetFault(0);</code> | src/system.cpp:279 |
+<a id="syntax-76"></a>
+
+#### 本地 CLI 单步与断点
+
+CLI debug 支持 break、delete、continue、step、where、print 等动作。C++ 接口在首次单步时定位首行，后续暂停状态下的单步请求由下一次 RT 推进一个单元。
+
+```text
+HRAPL_Test debug program.pro
+break 3
+continue
+where
+step
+```
+
+第 3 行需为可执行行。命中后用 step 执行一个周期。
+
+<a id="syntax-77"></a>
+
+#### CLI 检查、解释执行与原生代码
+
+HRAPL_Test check 检查语法。run 解释执行。compile 生成 acspl.cpp / acspl.h 供 C++17 构建。生成上下文各自独立，大部分本地语言行为与解释器一致。
+
+```text
+HRAPL_Test check program.pro
+HRAPL_Test run producer.pro --dbuffer shared.dbuf
+HRAPL_Test compile program.pro build/generated
+```
+
+check 仅检查，run 解释执行，compile 输出 C++ 源文件和头文件。
+
+<a id="syntax-78"></a>
+
+#### 跨 Buffer 源码与原生上下文边界
+
+**支持**　C++ 工程可调度多个 Buffer，并共享匹配的 GLOBAL 数据。
+
+**不支持**　独立生成的单脚本跨 Buffer 调度。同一脚本的多个上下文也不会自动共享变量。
+
+```cpp
+controller.HRAPL_AddBuffer(0, "first.pro");
+controller.HRAPL_AddBuffer(1, "second.pro");
+controller.HRAPL_CompileProject();
+```
+
+两个文件的匹配 GLOBAL 声明链接到同一存储。
+
+<a id="syntax-79"></a>
+
+#### 宿主编译错误查询
+
+编译失败后用 HRAPL_GetFault 读取 Buffer、路径、源码行和原因。批量编译在所有编译与链接成功后统一替换旧结果。
+
+```cpp
+controller.HRAPL_CompileProject();
+auto fault = controller.HRAPL_GetFault(0);
+```
+
+无故障时返回空字符串。多 Buffer 工程要逐个检查已登记编号。
 
 ## 数值、数组与矩阵函数
+
+表格里的函数示例是可组合的代码片段。独立运行时在末尾补上 `STOP`。三角函数的角度以弧度计，反三角函数接受的是比值。例如 60° 的正弦为 `SIN(60 * 3.141592653589793 / 180)`，而 `ASIN(0.5)` 返回约 0.523599 弧度。`ASIN(60)` 超出输入范围 [-1,1]，触发运行故障。
 
 语法列中的方括号表示可选参数。示例片段可放入 Buffer 中，以 `STOP` 结束。三角函数以弧度为单位。矩阵的输入、输出尺寸在编译时核对，奇异矩阵或非有限结果会触发运行故障。
 
@@ -329,27 +1584,27 @@ HRAPL_Test debug SOURCE [--set NAME=VALUE] [--max-ticks N] [--max-line-tokens N]
 
 | 名称与调用 | 用法与限制 | 示例 | 预期 | 源码 |
 | --- | --- | --- | --- | --- |
-| <code>ABS(x)</code> | 计算绝对值。 | <code>DISP ABS(-5)</code> | 输出 5。 | src/functions.cpp:16，src/runtime.cpp:246 |
-| <code>ACOS(x)</code> | 返回 [0, π] 弧度。输入超出 [-1, 1] 时报运行故障。 | <code>DISP ACOS(0)</code> | 输出 约 1.5708。 | src/functions.cpp:17，src/runtime.cpp:246 |
-| <code>ASIN(x)</code> | 返回 [−π/2, π/2] 弧度。输入超出 [-1, 1] 时报运行故障。 | <code>DISP ASIN(1)</code> | 输出 约 1.5708。 | src/functions.cpp:18，src/runtime.cpp:246 |
-| <code>ATAN(x)</code> | 返回弧度。 | <code>DISP ATAN(1)</code> | 输出 约 0.785398。 | src/functions.cpp:19，src/runtime.cpp:246 |
-| <code>ATAN2(y,x)</code> | 按参数符号确定象限，执行 std::atan2(y,x)，返回弧度。 | <code>DISP ATAN2(1,-1)</code> | 输出 约 2.35619。 | src/functions.cpp:20，src/runtime.cpp:246 |
-| <code>CEIL(x)</code> | 向正无穷取整。表达式按实数类型处理。 | <code>DISP CEIL(-1.2)</code> | 输出 -1。 | src/functions.cpp:21，src/runtime.cpp:246 |
-| <code>COS(x)</code> | 返回余弦，角度参数为弧度。 | <code>DISP COS(0)</code> | 输出 1。 | src/functions.cpp:22，src/runtime.cpp:246 |
-| <code>EXP(x)</code> | 计算 e 的 x 次幂。溢出产生非有限值时触发运行故障。 | <code>DISP EXP(0)</code> | 输出 1。 | src/functions.cpp:23，src/runtime.cpp:246 |
-| <code>FLOOR(x)</code> | 向负无穷取整。表达式按实数类型处理。 | <code>DISP FLOOR(-1.2)</code> | 输出 -2。 | src/functions.cpp:24，src/runtime.cpp:246 |
-| <code>HYPOT(x,y)</code> | 计算两条直角边对应的斜边长度。 | <code>DISP HYPOT(3,4)</code> | 输出 5。 | src/functions.cpp:25，src/runtime.cpp:246 |
-| <code>LDEXP(x,n)</code> | 计算 x × 2^n。n 须在 C++ int 范围内，小数截向零。非有限结果触发故障。 | <code>DISP LDEXP(1.5,3)</code> | 输出 12。 | src/functions.cpp:26，src/runtime.cpp:246 |
-| <code>LOG(x)</code> | 计算自然对数。x≤0 时触发运行故障。 | <code>DISP LOG(1)</code> | 输出 0。 | src/functions.cpp:30，src/runtime.cpp:246 |
-| <code>LOG10(x)</code> | 计算常用对数。x≤0 时触发运行故障。 | <code>DISP LOG10(1000)</code> | 输出 3。 | src/functions.cpp:31，src/runtime.cpp:246 |
-| <code>POW(x,y)</code> | 计算 x 的 y 次幂。结果非有限时触发运行故障。 | <code>DISP POW(2,5)</code> | 输出 32。 | src/functions.cpp:32，src/runtime.cpp:246 |
-| <code>ROUND(x)</code> | 舍入至最近整数，恰为半值时远离零。表达式按整数类型处理。 | <code>DISP ROUND(-2.5)</code> | 输出 -3。 | src/functions.cpp:33，src/runtime.cpp:246 |
-| <code>SIGN(x)</code> | 按输入为负、零、正返回 −1、0、1。 | <code>DISP SIGN(-9)</code> | 输出 -1。 | src/functions.cpp:35，src/runtime.cpp:246 |
-| <code>SIN(x)</code> | 返回正弦，角度参数为弧度。 | <code>DISP SIN(0)</code> | 输出 0。 | src/functions.cpp:36，src/runtime.cpp:246 |
-| <code>SQRT(x)</code> | 计算平方根，x<0 时触发运行故障。 | <code>DISP SQRT(81)</code> | 输出 9。 | src/functions.cpp:37，src/runtime.cpp:246 |
-| <code>TAN(x)</code> | 返回正切，角度参数为弧度。 | <code>DISP TAN(0.7853981633974483)</code> | 输出 约 1。 | src/functions.cpp:38，src/runtime.cpp:246 |
-| <code>SQUARE(x)</code> | 返回 x × x。结果非有限时触发运行故障。 | <code>DISP SQUARE(-4)</code> | 输出 16。 | src/functions.cpp:39 |
-| <code>MAX2(a,b)</code> | 返回两个标量中较大的值。 | <code>DISP MAX2(7,3)</code> | 输出 7。 | src/functions.cpp:40 |
+| <code>ABS(x)</code> | 计算绝对值。 | <code>DISP ABS(-5)</code> | 输出 5。 | src/functions.cpp:34，src/runtime.cpp:257 |
+| <code>ACOS(x)</code> | 返回 [0, π] 弧度。输入超出 [-1, 1] 时报运行故障。 | <code>DISP ACOS(0)</code> | 输出 约 1.5708。 | src/functions.cpp:35，src/runtime.cpp:257 |
+| <code>ASIN(x)</code> | 返回 [−π/2, π/2] 弧度。输入超出 [-1, 1] 时报运行故障。 | <code>DISP ASIN(1)</code> | 输出 约 1.5708。 | src/functions.cpp:36，src/runtime.cpp:257 |
+| <code>ATAN(x)</code> | 返回弧度。 | <code>DISP ATAN(1)</code> | 输出 约 0.785398。 | src/functions.cpp:37，src/runtime.cpp:257 |
+| <code>ATAN2(y,x)</code> | 按参数符号确定象限，执行 std::atan2(y,x)，返回弧度。 | <code>DISP ATAN2(1,-1)</code> | 输出 约 2.35619。 | src/functions.cpp:38，src/runtime.cpp:257 |
+| <code>CEIL(x)</code> | 向正无穷取整。结果类型为 REAL。用于 SWITCH 时请先赋给 INT 变量。 | <code>DISP CEIL(-1.2)</code> | 输出 -1。 | src/functions.cpp:39，src/runtime.cpp:257 |
+| <code>COS(x)</code> | 返回余弦，角度参数为弧度。 | <code>DISP COS(0)</code> | 输出 1。 | src/functions.cpp:40，src/runtime.cpp:257 |
+| <code>EXP(x)</code> | 计算 e 的 x 次幂。EXP(1000) 会报非有限值故障，原版会返回最大实数。 | <code>DISP EXP(0)</code> | 输出 1。 | src/functions.cpp:41，src/runtime.cpp:257 |
+| <code>FLOOR(x)</code> | 向负无穷取整。结果类型为 REAL。用于 SWITCH 时请先赋给 INT 变量。 | <code>DISP FLOOR(-1.2)</code> | 输出 -2。 | src/functions.cpp:42，src/runtime.cpp:257 |
+| <code>HYPOT(x,y)</code> | 计算两条直角边对应的斜边长度。 | <code>DISP HYPOT(3,4)</code> | 输出 5。 | src/functions.cpp:43，src/runtime.cpp:257 |
+| <code>LDEXP(x,n)</code> | 计算 x × 2^n。n 须在 C++ int 范围内，小数截向零。非有限结果触发故障。 | <code>DISP LDEXP(1.5,3)</code> | 输出 12。 | src/functions.cpp:44，src/runtime.cpp:257 |
+| <code>LOG(x)</code> | 计算自然对数。x≤0 时触发运行故障。 | <code>DISP LOG(1)</code> | 输出 0。 | src/functions.cpp:48，src/runtime.cpp:257 |
+| <code>LOG10(x)</code> | 计算常用对数。x≤0 时触发运行故障。 | <code>DISP LOG10(1000)</code> | 输出 3。 | src/functions.cpp:49，src/runtime.cpp:257 |
+| <code>POW(x,y)</code> | 计算 x 的 y 次幂。结果非有限时触发运行故障。 | <code>DISP POW(2,5)</code> | 输出 32。 | src/functions.cpp:50，src/runtime.cpp:257 |
+| <code>ROUND(x)</code> | 舍入至最近整数，恰为半值时远离零。表达式按整数类型处理。 | <code>DISP ROUND(-2.5)</code> | 输出 -3。 | src/functions.cpp:51，src/runtime.cpp:257 |
+| <code>SIGN(x)</code> | 按输入为负、零、正返回 −1、0、1。 | <code>DISP SIGN(-9)</code> | 输出 -1。 | src/functions.cpp:53，src/runtime.cpp:257 |
+| <code>SIN(x)</code> | 返回正弦，角度参数为弧度。 | <code>DISP SIN(0)</code> | 输出 0。 | src/functions.cpp:54，src/runtime.cpp:257 |
+| <code>SQRT(x)</code> | 计算平方根，x<0 时触发运行故障。 | <code>DISP SQRT(81)</code> | 输出 9。 | src/functions.cpp:55，src/runtime.cpp:257 |
+| <code>TAN(x)</code> | 返回正切，角度参数为弧度。 | <code>DISP TAN(0.7853981633974483)</code> | 输出 约 1。 | src/functions.cpp:56，src/runtime.cpp:257 |
+| <code>SQUARE(x)</code> | 返回 x × x。结果非有限时触发运行故障。 | <code>DISP SQUARE(-4)</code> | 输出 16。 | src/functions.cpp:57 |
+| <code>MAX2(a,b)</code> | 返回两个标量中较大的值。 | <code>DISP MAX2(7,3)</code> | 输出 7。 | src/functions.cpp:58 |
 
 ### 自有函数示例
 
@@ -377,22 +1632,22 @@ HRAPL_Test debug SOURCE [--set NAME=VALUE] [--max-ticks N] [--max-line-tokens N]
 
 | 名称与调用 | 用法与限制 | 示例 | 预期 | 源码 |
 | --- | --- | --- | --- | --- |
-| <code>MATRIXADD(A,B,C) 或 C = A + B</code> | 矩阵逐元素相加，A、B、C 尺寸相同。 在同一执行单元内完成。 | <code>MATRIX A(2)(2)=((1,2),(3,4))</code><br><code>MATRIX B(2)(2)=((5,6),(7,8))</code><br><code>MATRIX C(2)(2)</code><br><code>MATRIXADD(A,B,C)</code><br><code>DISP C(0)(0),&quot;,&quot;,C(0)(1),&quot;,&quot;,C(1)(0),&quot;,&quot;,C(1)(1)</code> | 按行输出 6,8,10,12。 | src/compiler.cpp:1278，src/matrix_kernel.inc:80 |
-| <code>MATRIXSUB(A,B,C) 或 C = A - B</code> | 矩阵逐元素相减，A、B、C 尺寸相同。 在同一执行单元内完成。 | <code>MATRIX A(2)(2)=((1,2),(3,4))</code><br><code>MATRIX B(2)(2)=((5,6),(7,8))</code><br><code>MATRIX C(2)(2)</code><br><code>MATRIXSUB(A,B,C)</code><br><code>DISP C(0)(0),&quot;,&quot;,C(0)(1),&quot;,&quot;,C(1)(0),&quot;,&quot;,C(1)(1)</code> | 按行输出 -4,-4,-4,-4。 | src/compiler.cpp:1278，src/matrix_kernel.inc:80 |
-| <code>MATRIXMUL(A,B,C) 或 C = A * B</code> | 矩阵乘积。A 的列数等于 B 的行数，C 形状为 A 行数 × B 列数。 在同一执行单元内完成。 | <code>MATRIX A(2)(2)=((1,2),(3,4))</code><br><code>MATRIX B(2)(2)=((5,6),(7,8))</code><br><code>MATRIX C(2)(2)</code><br><code>MATRIXMUL(A,B,C)</code><br><code>DISP C(0)(0),&quot;,&quot;,C(0)(1),&quot;,&quot;,C(1)(0),&quot;,&quot;,C(1)(1)</code> | 按行输出 19,22,43,50。 | src/compiler.cpp:1278，src/matrix_kernel.inc:80 |
-| <code>MATRIXMULSC(A,k,C) 或 C = A * k</code> | 按标量 k 缩放 A，C 与 A 同尺寸。 在同一执行单元内完成。 | <code>MATRIX A(2)(2)=((1,2),(3,4))</code><br><code>MATRIX C(2)(2)</code><br><code>MATRIXMULSC(A,3,C)</code><br><code>DISP C(0)(0),&quot;,&quot;,C(0)(1),&quot;,&quot;,C(1)(0),&quot;,&quot;,C(1)(1)</code> | 按行输出 3,6,9,12。 | src/compiler.cpp:1278，src/matrix_kernel.inc:80 |
-| <code>MATRIXMULEW(A,B,C) 或 C = A .* B</code> | 对应元素相乘，A、B、C 尺寸相同。 在同一执行单元内完成。 | <code>MATRIX A(2)(2)=((1,2),(3,4))</code><br><code>MATRIX B(2)(2)=((5,6),(7,8))</code><br><code>MATRIX C(2)(2)</code><br><code>MATRIXMULEW(A,B,C)</code><br><code>DISP C(0)(0),&quot;,&quot;,C(0)(1),&quot;,&quot;,C(1)(0),&quot;,&quot;,C(1)(1)</code> | 按行输出 5,12,21,32。 | src/compiler.cpp:1278，src/matrix_kernel.inc:80 |
-| <code>MATRIXDIV(A,B,C) 或 C = A / B</code> | 右除，即 A × inv(B)。B 须为匹配的可逆方阵，C 与 A 同尺寸。 在同一执行单元内完成。 | <code>MATRIX A(2)(2)=((1,2),(3,4))</code><br><code>MATRIX B(2)(2)=((1,0),(0,2))</code><br><code>MATRIX C(2)(2)</code><br><code>MATRIXDIV(A,B,C)</code><br><code>DISP C(0)(0),&quot;,&quot;,C(0)(1),&quot;,&quot;,C(1)(0),&quot;,&quot;,C(1)(1)</code> | 按行输出 1,1,3,2。 | src/compiler.cpp:1278，src/matrix_kernel.inc:80 |
-| <code>MATRIXIDENT(C)</code> | 将方阵 C 就地改写为单位矩阵。 在同一执行单元内完成。 | <code>MATRIX C(2)(2)</code><br><code>MATRIXIDENT(C)</code><br><code>DISP C(0)(0),&quot;,&quot;,C(0)(1),&quot;,&quot;,C(1)(0),&quot;,&quot;,C(1)(1)</code> | 按行输出 1,0,0,1。 | src/compiler.cpp:1278，src/matrix_kernel.inc:80 |
-| <code>MATRIXTRANS(A,C)</code> | 交换行列，C 形状为 A 列数 × A 行数。 在同一执行单元内完成。 | <code>MATRIX A(2)(2)=((1,2),(3,4))</code><br><code>MATRIX C(2)(2)</code><br><code>MATRIXTRANS(A,C)</code><br><code>DISP C(0)(0),&quot;,&quot;,C(0)(1),&quot;,&quot;,C(1)(0),&quot;,&quot;,C(1)(1)</code> | 按行输出 1,3,2,4。 | src/compiler.cpp:1278，src/matrix_kernel.inc:80 |
-| <code>MATRIXINV(A,C)</code> | 计算方阵 A 的逆，C 与 A 同尺寸。奇异矩阵触发运行故障。 在同一执行单元内完成。 | <code>MATRIX A(2)(2)=((2,0),(0,4))</code><br><code>MATRIX C(2)(2)</code><br><code>MATRIXINV(A,C)</code><br><code>DISP C(0)(0),&quot;,&quot;,C(0)(1),&quot;,&quot;,C(1)(0),&quot;,&quot;,C(1)(1)</code> | 按行输出 0.5,0,0,0.25。 | src/compiler.cpp:1278，src/matrix_kernel.inc:80 |
-| <code>C = A</code> | 复制同尺寸矩阵。也可用 A + B、A - B、A * B、A * k、A .* B、A / B 的单运算赋值写法。 | <code>MATRIX A(2)(2)=((1,2),(3,4))</code><br><code>MATRIX C(2)(2)</code><br><code>C = A</code><br><code>DISP C(0)(0),&quot;,&quot;,C(0)(1),&quot;,&quot;,C(1)(0),&quot;,&quot;,C(1)(1)</code> | 按行输出 1,2,3,4。 | src/compiler.cpp:1321，src/matrix_kernel.inc:80 |
+| <code>MATRIXADD(A,B,C) 或 C = A + B</code> | 矩阵逐元素相加，A、B、C 尺寸相同。 在同一执行单元内完成。 | <code>MATRIX A(2)(2)=((1,2),(3,4))</code><br><code>MATRIX B(2)(2)=((5,6),(7,8))</code><br><code>MATRIX C(2)(2)</code><br><code>MATRIXADD(A,B,C)</code><br><code>DISP C(0)(0),&quot;,&quot;,C(0)(1),&quot;,&quot;,C(1)(0),&quot;,&quot;,C(1)(1)</code> | 按行输出 6,8,10,12。 | src/compiler.cpp:1324，src/matrix_kernel.inc:80 |
+| <code>MATRIXSUB(A,B,C) 或 C = A - B</code> | 矩阵逐元素相减，A、B、C 尺寸相同。 在同一执行单元内完成。 | <code>MATRIX A(2)(2)=((1,2),(3,4))</code><br><code>MATRIX B(2)(2)=((5,6),(7,8))</code><br><code>MATRIX C(2)(2)</code><br><code>MATRIXSUB(A,B,C)</code><br><code>DISP C(0)(0),&quot;,&quot;,C(0)(1),&quot;,&quot;,C(1)(0),&quot;,&quot;,C(1)(1)</code> | 按行输出 -4,-4,-4,-4。 | src/compiler.cpp:1324，src/matrix_kernel.inc:80 |
+| <code>MATRIXMUL(A,B,C) 或 C = A * B</code> | 矩阵乘积。A 的列数等于 B 的行数，C 形状为 A 行数 × B 列数。 在同一执行单元内完成。 | <code>MATRIX A(2)(2)=((1,2),(3,4))</code><br><code>MATRIX B(2)(2)=((5,6),(7,8))</code><br><code>MATRIX C(2)(2)</code><br><code>MATRIXMUL(A,B,C)</code><br><code>DISP C(0)(0),&quot;,&quot;,C(0)(1),&quot;,&quot;,C(1)(0),&quot;,&quot;,C(1)(1)</code> | 按行输出 19,22,43,50。 | src/compiler.cpp:1324，src/matrix_kernel.inc:80 |
+| <code>MATRIXMULSC(A,k,C) 或 C = A * k</code> | 按标量 k 缩放 A，C 与 A 同尺寸。 在同一执行单元内完成。 | <code>MATRIX A(2)(2)=((1,2),(3,4))</code><br><code>MATRIX C(2)(2)</code><br><code>MATRIXMULSC(A,3,C)</code><br><code>DISP C(0)(0),&quot;,&quot;,C(0)(1),&quot;,&quot;,C(1)(0),&quot;,&quot;,C(1)(1)</code> | 按行输出 3,6,9,12。 | src/compiler.cpp:1324，src/matrix_kernel.inc:80 |
+| <code>MATRIXMULEW(A,B,C) 或 C = A .* B</code> | 对应元素相乘，A、B、C 尺寸相同。 在同一执行单元内完成。 | <code>MATRIX A(2)(2)=((1,2),(3,4))</code><br><code>MATRIX B(2)(2)=((5,6),(7,8))</code><br><code>MATRIX C(2)(2)</code><br><code>MATRIXMULEW(A,B,C)</code><br><code>DISP C(0)(0),&quot;,&quot;,C(0)(1),&quot;,&quot;,C(1)(0),&quot;,&quot;,C(1)(1)</code> | 按行输出 5,12,21,32。 | src/compiler.cpp:1324，src/matrix_kernel.inc:80 |
+| <code>MATRIXDIV(A,B,C) 或 C = A / B</code> | 右除，即 A × inv(B)。B 须为匹配的可逆方阵，C 与 A 同尺寸。 在同一执行单元内完成。 | <code>MATRIX A(2)(2)=((1,2),(3,4))</code><br><code>MATRIX B(2)(2)=((1,0),(0,2))</code><br><code>MATRIX C(2)(2)</code><br><code>MATRIXDIV(A,B,C)</code><br><code>DISP C(0)(0),&quot;,&quot;,C(0)(1),&quot;,&quot;,C(1)(0),&quot;,&quot;,C(1)(1)</code> | 按行输出 1,1,3,2。 | src/compiler.cpp:1324，src/matrix_kernel.inc:80 |
+| <code>MATRIXIDENT(C)</code> | 将方阵 C 就地改写为单位矩阵。 在同一执行单元内完成。 | <code>MATRIX C(2)(2)</code><br><code>MATRIXIDENT(C)</code><br><code>DISP C(0)(0),&quot;,&quot;,C(0)(1),&quot;,&quot;,C(1)(0),&quot;,&quot;,C(1)(1)</code> | 按行输出 1,0,0,1。 | src/compiler.cpp:1324，src/matrix_kernel.inc:80 |
+| <code>MATRIXTRANS(A,C)</code> | 交换行列，C 形状为 A 列数 × A 行数。 在同一执行单元内完成。 | <code>MATRIX A(2)(2)=((1,2),(3,4))</code><br><code>MATRIX C(2)(2)</code><br><code>MATRIXTRANS(A,C)</code><br><code>DISP C(0)(0),&quot;,&quot;,C(0)(1),&quot;,&quot;,C(1)(0),&quot;,&quot;,C(1)(1)</code> | 按行输出 1,3,2,4。 | src/compiler.cpp:1324，src/matrix_kernel.inc:80 |
+| <code>MATRIXINV(A,C)</code> | 计算方阵 A 的逆，C 与 A 同尺寸。奇异矩阵触发运行故障。 在同一执行单元内完成。 | <code>MATRIX A(2)(2)=((2,0),(0,4))</code><br><code>MATRIX C(2)(2)</code><br><code>MATRIXINV(A,C)</code><br><code>DISP C(0)(0),&quot;,&quot;,C(0)(1),&quot;,&quot;,C(1)(0),&quot;,&quot;,C(1)(1)</code> | 按行输出 0.5,0,0,0.25。 | src/compiler.cpp:1324，src/matrix_kernel.inc:80 |
+| <code>C = A</code> | 复制同尺寸矩阵。也可用 A + B、A - B、A * B、A * k、A .* B、A / B 的单运算赋值写法。 | <code>MATRIX A(2)(2)=((1,2),(3,4))</code><br><code>MATRIX C(2)(2)</code><br><code>C = A</code><br><code>DISP C(0)(0),&quot;,&quot;,C(0)(1),&quot;,&quot;,C(1)(0),&quot;,&quot;,C(1)(1)</code> | 按行输出 1,2,3,4。 | src/compiler.cpp:1367，src/matrix_kernel.inc:80 |
 
 ### 文本输出
 
 | 名称与调用 | 用法与限制 | 示例 | 预期 | 源码 |
 | --- | --- | --- | --- | --- |
-| <code>DISP 项[,项…] 或 DISP &quot;格式模板&quot;, 值[,值…]</code> | 向宿主标准输出写入并刷新。支持 %d/%i/%u/%x/%X/%e/%E/%f/%g/%G/%c/%s、%%、宽度和精度（不超过 1024），以及常用转义。变量字符串中的百分号原样输出。 | <code>DISP &quot;位置 %.2f，状态 %s&quot;, 12.5, &quot;OK&quot;</code> | 输出 位置 12.50，状态 OK，随后换行。 | src/compiler.cpp:1114，src/runtime.cpp:383，src/display_kernel.inc:107 |
+| <code>DISP 项[,项…] 或 DISP &quot;格式模板&quot;, 值[,值…]</code> | 向宿主标准输出写入并刷新。支持 %d/%i/%u/%x/%X/%e/%E/%f/%g/%G/%c/%s、%%、宽度和精度（不超过 1024），以及常用转义。变量字符串中的百分号原样输出。 | <code>DISP &quot;位置 %.2f，状态 %s&quot;, 12.5, &quot;OK&quot;</code> | 输出 位置 12.50，状态 OK，随后换行。 | src/compiler.cpp:1159，src/runtime.cpp:397，src/display_kernel.inc:107 |
 
 ### 自定义数值桥接
 
@@ -571,24 +1826,243 @@ STOP
 | <code>MARK</code> | <code>HRAPL_AxisReadMark</code> | 最近捕获的第一路 MARK 位置，与 IST.#MARK 配合。 HRAPL 以 REAL 语义读取。有效轴默认返回 0。 | <code>REAL value</code><br><code>value = MARK(0)</code> |
 | <code>TIME</code> |  | 用宿主单调时钟提供经过的毫秒数。同一 RT 内重复读取使用同一个采样。 | <code>REAL now_ms</code><br><code>now_ms = TIME</code> |
 
+## 系统变量读写
+
+### Buffer 状态字
+
+C++ 工程中，`PST(id)` 与 `HRAPL_GetProgramState(id)` 共用状态机。未注册或未编译时为 0，已编译但停止时为 1，运行时为 3，挂起时为 7。WAIT 和 TILL 期间保持运行位。自动例程执行期间额外置位 0x80。
+
+| 位 | 掩码 | 脚本示例 | 用途 |
+|---|---|---|---|
+| #COMPILED | 0x01 | `ready = PST(1).#COMPILED` | 判断是否有可执行程序 |
+| #RUN | 0x02 | `active = PST(1).#RUN` | 运行或挂起时为 1 |
+| #SUSPEND | 0x04 | `paused = PST(1).#SUSPEND` | 暂停、断点和单步挂起 |
+| #DEBUG | 0x20 | `legacy = PST(1).#DEBUG` | 原厂废弃位，HRAPL 保持 0 |
+| #AUTO | 0x80 | `busy = PST(1).#AUTO` | 自动例程活动时为 1 |
+
+### 桥接函数和参数
+
+[接口声明](../functions/ACSPLHostFunctions.hpp) 与 [默认实现](../functions/system_variables.cpp) 采用 `extern "C" double HRAPL_…(const double* args) noexcept`。每个读入口接收一个索引，CTIME 读入口接收空指针。写入口的三个参数依次为索引、位号和值。CTIME 使用索引 0，整字和实数写入的位号为 -1。`HRAPL_CheckSystemBit` 校验单个位号，合法时原样返回。写入成功返回 0，非法索引或参数返回 NaN 并触发脚本故障。
+
+轴号范围为 0～63。IN 和 OUT 端口用非负整数，实际端口数量由设备桥接限制。数字后缀写法限 0～63，较大的端口号使用括号。位号为 0～31，可写为 `.3`、`.(bitIndex)` 或已登记的位名。系统位写入值限 0 或 1。默认读操作不会回显上一次写入。
+
+#### PST
+
+各 Buffer 执行状态位。常用 #COMPILED、#RUN、#SUSPEND，#AUTO 表示自动例程活动。
+
+**支持**　只读 C++ 工程状态字和命名位。未知编号读 0，挂起状态字为 7。
+
+**不支持**　脚本写 PST、查询 D-Buffer。独立 CLI 和生成代码默认返回 0。
+
+```acspl
+INT active, mask
+mask = PST(0)
+active = PST(0).#RUN
+STOP
+```
+
+入口为 `HRAPL_GetProgramState`、`HRAPL_ReadPST`。
+
+#### MFLAGS
+
+电机配置位掩码，包含默认连接等设置。
+
+**支持**　按整字、位号或命名位读写。轴 0～63，位 0～31，位值 0 或 1。
+
+**不支持**　改变电机配置。写入只打印，读值始终为 0。
+
+```acspl
+INT flag
+MFLAGS(0).#DEFCON = 1
+flag = MFLAGS0.#DEFCON
+STOP
+```
+
+入口为 `HRAPL_ReadMFLAGS`、`HRAPL_WriteMFLAGS`。
+
+#### VEL
+
+规划速度默认值，由运动命令的显式速度覆盖。
+
+**支持**　按轴号 0～63 读写 REAL 速度。写入打印轴号和参数，默认读 0。
+
+**不支持**　保存设定值或改变实际运动的速度。
+
+```acspl
+REAL v
+VEL(0) = 20
+v = VEL(0)
+STOP
+```
+
+入口为 `HRAPL_ReadVEL`、`HRAPL_WriteVEL`。
+
+#### ACC
+
+运动规划的加速度参数，轴组通常取领轴设置。
+
+**支持**　按轴号 0～63 读写 REAL 加速度。写入打印轴号和参数，默认读 0。
+
+**不支持**　保存设定值或改变实际运动的加速度。
+
+```acspl
+REAL v
+ACC(0) = 100
+v = ACC(0)
+STOP
+```
+
+入口为 `HRAPL_ReadACC`、`HRAPL_WriteACC`。
+
+#### DEC
+
+运动规划的减速度参数。
+
+**支持**　按轴号 0～63 读写 REAL 减速度。写入打印轴号和参数，默认读 0。
+
+**不支持**　保存设定值或改变实际运动的减速度。
+
+```acspl
+REAL v
+DEC(0) = 90
+v = DEC(0)
+STOP
+```
+
+入口为 `HRAPL_ReadDEC`、`HRAPL_WriteDEC`。
+
+#### JERK
+
+运动规划的加加速度参数。
+
+**支持**　按轴号 0～63 读写 REAL 加加速度。写入打印轴号和参数，默认读 0。
+
+**不支持**　保存设定值或改变实际运动的加加速度。
+
+```acspl
+REAL v
+JERK(0) = 500
+v = JERK(0)
+STOP
+```
+
+入口为 `HRAPL_ReadJERK`、`HRAPL_WriteJERK`。
+
+#### KDEC
+
+KILL 或故障停止时的减速度参数。
+
+**支持**　按轴号 0～63 读写 REAL 快速减速度。写入打印轴号和参数，默认读 0。
+
+**不支持**　保存设定值或改变实际运动的快速减速度。
+
+```acspl
+REAL v
+KDEC(0) = 300
+v = KDEC(0)
+STOP
+```
+
+入口为 `HRAPL_ReadKDEC`、`HRAPL_WriteKDEC`。
+
+#### IN
+
+通用数字输入的当前状态。
+
+**支持**　只读输入字和 0～31 位，默认返回 0。
+
+**不支持**　写入 IN 或采集实际输入信号。
+
+```acspl
+INT level
+level = IN(0).3
+STOP
+```
+
+入口为 `HRAPL_ReadIN`。
+
+#### OUT
+
+通用数字输出的当前状态，可读写。
+
+**支持**　整字、单个位读写，位号为 0～31。
+
+**不支持**　驱动设备或回读写入值。写入仅打印，读值始终为 0。
+
+```acspl
+INT level
+OUT(0).2 = 1
+level = OUT0.2
+STOP
+```
+
+入口为 `HRAPL_ReadOUT`、`HRAPL_WriteOUT`。
+
+#### CTIME
+
+控制器周期时间，单位 ms，可用值依控制器型号。
+
+**支持**　读取默认值 1 ms。允许写入 0.2、0.25、0.5、1，打印周期请求。
+
+**不支持**　改变 RT 调度频率或 WAIT 时基。写入后仍读 1 ms。
+
+```acspl
+REAL period
+CTIME = 0.5
+period = CTIME
+STOP
+```
+
+入口为 `HRAPL_ReadCTIME`、`HRAPL_WriteCTIME`。
+
+### MFLAGS 位名
+
+下表按位号升序排列。位名可用于读和写，例如 `MFLAGS(0).#DEFCON = 1` 与 `MFLAGS(0).17 = 1` 调用同一写入口。
+
+| 位号 | 对应位名 |
+|---|---|
+| 0～3 | `#DUMMY`、`#OPEN`、`#MICRO`、`#HOME` |
+| 4～7 | `#STEPPER`、`#ENCLOOP`、`#STEPENC`、`#NANO` |
+| 8～11 | `#BRUSHL`、`#BRUSHOK`、`#PHASE2`、`#DBRAKE` |
+| 12～15 | `#INVENC`、`#INVDOUT`、`#NOTCH`、`#NOFILT` |
+| 16～19 | `#BI_QUAD`、`#DEFCON`、`#FASTSC`、`#ENMOD` |
+| 20～23 | `#DUALLOOP`、`#LINEAR`、`#ABSCOMM`、`#BRAKE` |
+| 24～27 | `#HSSI`、`#GANTRY`、`#BI_QUAD1`、`#HALL` |
+| 28～31 | `#INVHALL`、`#MODULO`、`#USER1`、`#USER2` |
+
+
+### 常见故障排查
+
+| 现象 | 诊断与处理 |
+|---|---|
+| `D-Buffer line N` | 先检查公共文件第 N 行。仅允许声明和函数定义。普通 Buffer 行号从各自文件的第一行计算。 |
+| `read-only system variable` | IN 和 PST 仅可读。需要写数字输出时用 OUT。 |
+| `returned a non-finite value` | 检查函数输入范围、轴号、端口、位值或 CTIME 的允许值。 |
+| `function ended without RET` | 给每条执行路径补 RET，VOID 函数也要显式返回。 |
+| `recursive function call` | 检查直接或间接递归，确认自动例程未重入被中断的同一普通函数。 |
+| `unknown variable` | 检查声明顺序、变量名及 D-Buffer 是否加载。 |
+| TILL 一直等待 | 确认宿主仍在调用相关 Buffer 的 RT。默认 IN 一直返回 0，可用宿主写入的用户变量演示条件变化。 |
+
+<a id="migration"></a>
+
 ## ACSPL+ 迁移差异
 
 下表列出从原厂工程迁移时需单独核对的语法。逐项函数和轴指令状态见随附的对照工作簿。
 
 | 原厂项目 | HRAPL 当前范围 | 原厂手册 |
 | --- | --- | --- |
-| D-Buffer 公共声明区 | 编译器按每个 Buffer 的符号表解析，C++ 工程链接同名 GLOBAL 数据。没有 D-Buffer 定义、查找或持久化流程。 | ACSPL+ Programmer’s Guide v3.14 §3.3.1，p.55 |
-| 终端持久全局变量 | 没有通信终端的在线声明和独立变量寿命管理。 | ACSPL+ Programmer’s Guide v3.14 §3.3.2，p.56 |
-| STATIC 持久存储 | 编译器明确拒绝该修饰，因为工程没有 D-Buffer 或控制器持久存储。 | ACSPL+ Commands & Variables Reference Guide v3.14 §3.19.7，p.573 |
-| STRUCT 成员函数与整结构传递 | 编译器支持字段与索引的静态布局，不解析成员方法、结构体构造函数或整个结构体的引用形参。 | ACSPL+ Programmer’s Guide v3.14 §3.5.4.3–3.5.5，pp.62–63 |
+| D-Buffer 公共声明区 | 支持　HRAPL_AddDBuffer(path) 载入一份公共声明。支持 GLOBAL、AXISDEF、STRUCT、普通函数和 FASTCALL，普通 Buffer 可直接引用。<br>不支持　D-Buffer 顶层执行指令、ON、默认预置轴名和控制器闪存保存。 | 编程指南 §2.3.3，pp.37–38 |
+| 终端持久全局变量 | 支持　宿主调用 HRAPL_DeclareGlobal 注册一行 GLOBAL 声明。后续编译可见，值保留到重新初始化或销毁对象。<br>不支持　原厂在线通信终端、#VGV 和进程退出后的保存。 | ACSPL+ Programmer’s Guide v3.14 §3.3.2，p.56 |
+| STATIC 持久存储 | 支持　D-Buffer 的 GLOBAL STATIC 在同一控制器对象中跨停止、取消编译和重新编译保留。<br>不支持　普通 Buffer 声明 STATIC、重新初始化或断电后恢复。 | ACSPL+ Commands & Variables Reference Guide v3.14 §3.19.7，p.573 |
+| STRUCT 成员函数与整结构传递 | 支持　在类型内定义方法，或声明后用类型名::方法名实现。整体参数按引用传递，成员改动写回实例。<br>不支持　自定义构造函数、以结构体数组元素调用方法或传递整个数组。 | 编程指南 §3.5.4–3.5.5，pp.62–64 |
 | 系统字符串 SN、PN、VR | 本工程实现用户 STRING 数据，未提供这三项控制器元数据。 | ACSPL+ Programmer’s Guide v3.14 §3.2.8.3，p.54 |
-| 普通跨周期脚本函数 | 当前编译器支持显式 FASTCALL，普通跨周期函数签名和定义没有实现。标签 CALL 子程序另有语法。 | ACSPL+ Programmer’s Guide v3.14 §3.8.2，p.68 |
-| 数组与复合形参 | 脚本 FASTCALL 形参限数值标量及数值标量引用。 | ACSPL+ Programmer’s Guide v3.14 §3.8.3.3–3.8.3.4，p.71 |
+| 普通跨周期脚本函数 | 支持　普通 INT、REAL、VOID 函数按周期执行，支持前置声明、局部数值标量、嵌套调用、循环、WAIT、TILL 和 RET。<br>不支持　递归或同一函数重入、局部数组、在 ON 或 TILL 条件中调用跨周期函数。 | ACSPL+ Programmer’s Guide v3.14 §3.8.2，p.68 |
+| 数组与复合形参 | 支持　普通函数接收同类型结构体实例，直接读写其中的标量、固定长度数组和嵌套字段。<br>不支持　单独的变长数组形参、结构体数组形参或 FASTCALL 的复合形参。 | ACSPL+ Programmer’s Guide v3.14 §3.8.3.3–3.8.3.4，p.71 |
 | 原厂通信终端编译与执行 | HRAPL 有对应 C++ 入口和本地 CLI，脚本及 CLI 不解析 ACS 通信终端协议。 | ACSPL+ Commands & Variables Reference Guide v3.14 §6.3.6.1–6.3.6.2，p.924 |
 | 原厂通信终端暂停、停止、取消编译 | 宿主提供对应 C++ 方法，脚本也可选用支持的 Buffer 指令。没有 # 终端协议。 | ACSPL+ Commands & Variables Reference Guide v3.14 §6.3.6.3–6.3.6.4，p.925 |
 | 原厂通信终端单步、调试与断点 | C++ 方法及本地 debug 命令实现对应操作，原厂 # 终端指令没有接收入口。 | ACSPL+ Commands & Variables Reference Guide v3.14 §6.3.7，p.927 |
 | 原厂终端变量查询 | 可以用 CLI debug 的 print 和 vars 或读取公开宿主变量与状态接口，没有 ? 查询协议。 | ACSPL+ Programmer’s Guide v3.14 §3.6.1，p.64 |
 
-原厂运动选项中的段缓冲数组、LINE 与 ARC 的 `/o` 数组绑定，以及 `IMM`、`SAFETYCONF`、`ENCINIT`、`ENCREAD` 等入口当前未实现。应用采用 C++ 类接口时可用 `HRAPL_GetProgramState(id)` 查询 PST 位。脚本中没有 `PST(id)` 系统数组。单脚本原生上下文中的 `GLOBAL` 存储与 C++ 项目内跨 Buffer 共享语义不同。
+原厂运动选项中的段缓冲数组、LINE 与 ARC 的 `/o` 数组绑定，以及 `IMM`、`SAFETYCONF`、`ENCINIT`、`ENCREAD` 等入口当前未实现。应用采用 C++ 类接口时可用 `HRAPL_GetProgramState(id)` 查询 PST 位。脚本可读 `PST(id)`。独立运行的 CLI 和原生程序默认读 0。单脚本原生上下文中的 `GLOBAL` 存储与 C++ 项目内跨 Buffer 共享语义不同。
 
 参考资料为《ACSPL+ Commands & Variables Reference Guide》v3.14 和《ACSPL+ Programmer’s Guide》v3.14。源码位置用于定位当前实现，章节和页码用于对照原厂行为。

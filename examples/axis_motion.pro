@@ -1,5 +1,6 @@
 REAL actual_pos, reference_pos,aaa,bbb
 aaa = aaa+1;aaa = aaa+1;aaa = aaa+1;
+aaa = SIN(30* 3.141592653589793 / 180)
 bbb = SIN(60 * 3.141592653589793 / 180)
 actual_pos = FPOS(0)
 reference_pos = RPOS(0)

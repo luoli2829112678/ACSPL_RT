@@ -177,7 +177,8 @@ void HRAPL_Usage() {
     std::cout << "HRAPL_Test check SOURCE [--max-line-tokens N]\n"
                  "HRAPL_Test compile SOURCE OUTPUT_DIR [--max-line-tokens N]\n"
                  "HRAPL_Test run|debug SOURCE [--set NAME=VALUE] [--max-ticks N]\n"
-                 "                       [--max-line-tokens N]\n";
+                 "                       [--max-line-tokens N]\n"
+                 "All modes accept [--dbuffer DECLARATIONS]\n";
 }
 } // namespace
 
@@ -206,12 +207,14 @@ int HRAPL_RunACSPLCLI(int argc, char** argv) {
         }
         std::size_t token_limit = 128;
         std::size_t tick_limit = 10000;
+        std::string declarations;
         std::vector<std::pair<std::string, double>> inputs;
         for (; index < argc; ++index) {
             const std::string_view flag = argv[index];
             if (++index == argc) throw std::runtime_error("missing value for " + std::string(flag));
             const std::string_view value = argv[index];
             if (flag == "--max-line-tokens") token_limit = HRAPL_Positive(value);
+            else if (flag == "--dbuffer") declarations = HRAPL_ReadFile(std::filesystem::u8path(value));
             else if (execute && flag == "--max-ticks") tick_limit = HRAPL_Positive(value);
             else if (execute && flag == "--set") {
                 const auto equal = value.find('=');
@@ -223,7 +226,7 @@ int HRAPL_RunACSPLCLI(int argc, char** argv) {
             }
         }
 
-        const auto program = HRAPL_Compile(HRAPL_ReadFile(source), token_limit);
+        const auto program = HRAPL_Compile(HRAPL_ReadFile(source), token_limit, declarations);
         if (mode == "check") {
             std::cout << "OK: " << program.lines.size() << " executable lines, "
                       << program.variables.size() << " variables\n";

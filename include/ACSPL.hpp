@@ -57,6 +57,10 @@ public:
     void HRAPL_Initialize(std::size_t max_line_tokens = 128, Clock clock = nullptr);
     /// 通过 UTF-8 路径读取文件快照并新增未编译的 Buffer。编号不得重复，读取失败时不添加。
     void HRAPL_AddBuffer(BufferId id, const std::string& path);
+    /// 通过 UTF-8 路径读取一份公共声明快照。每个工程一个 D-Buffer，无需编号或 RT。
+    void HRAPL_AddDBuffer(const std::string& path);
+    /// 宿主模拟终端声明。传入一行 GLOBAL 声明，之后编译的 Buffer 可访问，值保留到 Initialize。
+    void HRAPL_DeclareGlobal(const std::string& declaration);
     /// 编译指定 Buffer（#C）。失败时保留原编译结果，原因通过 HRAPL_GetFault(id) 查询。
     void HRAPL_CompileBuffer(BufferId id);
     /// 停止各 Buffer 后调用，统一检查并编译全部已添加的 Buffer。

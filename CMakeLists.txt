@@ -21,7 +21,7 @@ string(REPLACE "#pragma once" "" ACSPL_ARRAY_KERNEL "${ACSPL_ARRAY_KERNEL}")
 configure_file(src/templates.hpp.in embedded/templates.hpp @ONLY)
 
 add_library(HRAPL STATIC src/compiler.cpp src/runtime.cpp src/native.cpp src/system.cpp
-    src/functions.cpp functions/host_functions.cpp src/cli.cpp)
+    src/functions.cpp functions/host_functions.cpp functions/system_variables.cpp src/cli.cpp)
 set_target_properties(HRAPL PROPERTIES PREFIX "")
 add_library(ACSPL::ACSPL ALIAS HRAPL)
 target_compile_features(HRAPL PUBLIC cxx_std_17)
@@ -33,4 +33,13 @@ add_executable(HRAPL_Test examples/main.cpp)
 target_link_libraries(HRAPL_Test PRIVATE ACSPL::ACSPL)
 target_include_directories(HRAPL_Test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_definitions(HRAPL_Test PRIVATE HRAPL_DEMO_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/examples/axis_motion.pro")
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(HRAPL_ProjectTests tests/project.cpp)
+    target_link_libraries(HRAPL_ProjectTests PRIVATE ACSPL::ACSPL)
+    target_include_directories(HRAPL_ProjectTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    add_test(NAME HRAPL_Project COMMAND HRAPL_ProjectTests)
+    set_tests_properties(HRAPL_Project PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+endif()
 
