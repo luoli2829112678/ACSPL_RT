@@ -22,7 +22,9 @@ struct ACSPL::Impl {
     };
 
     struct Buffer {
-        bool enabled = true;
+        // 注册时绑定状态表中的节点，RT 内无需查找或分配。
+        explicit Buffer(Status& status) : cycle_status(status) {}
+        Status& cycle_status;
         bool autoroutines_enabled = true;
         RunMode mode = RunMode::stopped;
         Suspension suspension = Suspension::none;
@@ -50,10 +52,6 @@ struct ACSPL::Impl {
                 throw std::logic_error("stop the buffer first");
         }
 
-        void HRAPL_RequireEnabled() const {
-            if (!enabled) throw std::logic_error("buffer is disabled");
-        }
-
         void HRAPL_Pause() {
             if (HRAPL_Status() == Status::running) suspension = Suspension::paused;
         }
@@ -62,6 +60,11 @@ struct ACSPL::Impl {
             if (suspension == Suspension::breakpoint) skip_breakpoint = true;
             suspension = Suspension::none;
             mode = next_mode;
+        }
+
+        void HRAPL_ResumeSuspended()
+        {
+            if (suspension != Suspension::none) HRAPL_Resume(mode);
         }
 
         void HRAPL_Stop() {
@@ -134,54 +137,36 @@ struct ACSPL::Impl {
             declarations + terminal), clock, epoch);
     }
 
-    std::unique_ptr<Execution> HRAPL_CompileAndLink(BufferId id, const Buffer& buffer) {
-        auto execution = HRAPL_Compile(buffer);
-        Globals globals;
-        for (const auto& [other_id, other] : buffers) {
-            if (other_id == id || !other.execution) continue;
-            HRAPL_LinkGlobals(*other.execution, globals);
+    // 先校验全部编号并去重，防止遇到未知编号时只执行了部分操作。
+    using Selection = std::map<BufferId, Buffer*>;
+    Selection HRAPL_Select(const BufferIds& ids)
+    {
+        Selection selected;
+        if (ids.empty()) {
+            for (auto& [id, buffer] : buffers) selected.emplace_hint(selected.end(), id, &buffer);
+        } else {
+            for (auto id : ids) selected.emplace(id, &HRAPL_Buffer(id));
         }
-        HRAPL_LinkGlobals(*execution, globals);
-        auto pending = retained;
-        HRAPL_Retain(*execution, pending);
-        retained.swap(pending);
-        return execution;
+        return selected;
     }
 
-    bool HRAPL_TryCompileBuffer(BufferId id, Buffer& buffer) {
-        compile_request_fault.reset();
-        try {
-            buffer.HRAPL_RequireStopped();
-            buffer.execution = HRAPL_CompileAndLink(id, buffer);
-            buffer.compile_fault.clear();
-            return true;
-        } catch (const std::exception& error) {
-            HRAPL_RecordCompileFault(id, buffer, error);
-            return false;
+    // 全部暂停、恢复和停止时直接遍历，避免为整组操作分配临时节点。
+    void HRAPL_Apply(const BufferIds& ids, void (Buffer::*action)())
+    {
+        if (ids.empty()) {
+            for (auto& [id, buffer] : buffers) (buffer.*action)();
+        } else {
+            for (auto [id, buffer] : HRAPL_Select(ids)) (buffer->*action)();
         }
     }
 
-    void HRAPL_Start(BufferId id, RunMode mode, bool debug = false) {
-        auto& selected = HRAPL_Buffer(id);
-        selected.HRAPL_RequireEnabled();
-        if (selected.HRAPL_Status() == Status::running) throw std::logic_error("buffer is already running");
-        if (!selected.execution && !HRAPL_TryCompileBuffer(id, selected)) return;
-        selected.compile_fault.clear();
-        if (selected.mode == RunMode::stopped && !selected.execution->machine.HRAPL_AutoroutineActive()) {
-            selected.execution->machine.HRAPL_Restart();
-            if (mode == RunMode::step) {
-                selected.mode = RunMode::continuous;
-                selected.suspension = Suspension::paused;
-                return;
-            }
-        }
-        if (debug) selected.debug_enabled = true;
-        selected.HRAPL_Resume(mode);
-    }
+    bool HRAPL_Build(const Selection& selected, bool missing_only = false);
+    void HRAPL_Run(const Selection& selected, RunMode mode, bool debug = false);
+    void HRAPL_TickBuffer(ACSPL& controller, BufferId id, Buffer& buffer, std::uint64_t now);
 
     void HRAPL_StartFromScript(Buffer& target, const acspl::BufferInstruction& instruction) {
-        if (!target.execution || target.HRAPL_Status() != Status::compiled || !target.enabled)
-            throw std::runtime_error("START requires an enabled, compiled and stopped buffer");
+        if (target.HRAPL_Status() != Status::compiled)
+            throw std::runtime_error("START requires a compiled and stopped buffer");
         const auto& program = target.execution->program;
         std::size_t pc;
         if (!instruction.label.empty()) {
@@ -232,10 +217,7 @@ struct ACSPL::Impl {
             if (*destination == source) return BufferFlow::suspend;
             break;
         case BufferAction::resume:
-            if (target.suspension != Suspension::none) {
-                if (!target.enabled) throw std::runtime_error("cannot RESUME a disabled buffer");
-                target.HRAPL_Resume(target.mode);
-            }
+            target.HRAPL_ResumeSuspended();
             break;
         case BufferAction::stop:
             if (*destination == source) return BufferFlow::halt;
@@ -259,6 +241,7 @@ struct ACSPL::Impl {
     std::size_t max_line_tokens = 512;
     Clock clock = nullptr;
     std::uint64_t epoch = acspl::HRAPL_MonotonicNs();
+    ProjectTick statuses;
     std::map<BufferId, Buffer> buffers;
     struct CompileRequestFault {
         std::optional<BufferId> buffer;
@@ -273,6 +256,7 @@ ACSPL::~ACSPL() = default;
 void ACSPL::HRAPL_Initialize(std::size_t max_line_tokens, Clock clock) {
     if (!max_line_tokens) throw std::invalid_argument("token limit must be positive");
     impl_->buffers.clear();
+    impl_->statuses.clear();
     impl_->retained.clear();
     impl_->d_path.clear();
     impl_->declarations.clear();
@@ -286,10 +270,17 @@ void ACSPL::HRAPL_Initialize(std::size_t max_line_tokens, Clock clock) {
 void ACSPL::HRAPL_AddBuffer(BufferId id, const std::string& path) {
     if (impl_->buffers.count(id))
         throw std::invalid_argument("buffer already exists: " + std::to_string(id));
-    Impl::Buffer buffer;
-    buffer.path = path;
-    buffer.source = acspl::HRAPL_ReadFile(std::filesystem::u8path(path));
-    impl_->buffers.emplace(id, std::move(buffer));
+    auto source = acspl::HRAPL_ReadFile(std::filesystem::u8path(path));
+    const auto status = impl_->statuses.try_emplace(id, Status::not_compiled).first;
+    try {
+        Impl::Buffer buffer(status->second);
+        buffer.path = path;
+        buffer.source = std::move(source);
+        impl_->buffers.emplace(id, std::move(buffer));
+    } catch (...) {
+        impl_->statuses.erase(status);
+        throw;
+    }
 }
 
 void ACSPL::HRAPL_AddDBuffer(const std::string& path) {
@@ -313,17 +304,17 @@ void ACSPL::HRAPL_DeclareGlobal(const std::string& declaration) {
 }
 
 void ACSPL::HRAPL_CompileBuffer(BufferId id) {
-    const auto buffer = impl_->buffers.find(id);
-    if (buffer == impl_->buffers.end()) {
-        impl_->compile_request_fault = Impl::CompileRequestFault{id,
-            "unknown buffer: " + std::to_string(id)};
-        return;
-    }
-    impl_->HRAPL_TryCompileBuffer(id, buffer->second);
+    HRAPL_CompileProject({id});
 }
 
-void ACSPL::HRAPL_CompileProject() {
+void ACSPL::HRAPL_CompileProject(const BufferIds& ids)
+{
     impl_->compile_request_fault.reset();
+    for (auto id : ids) {
+        if (impl_->buffers.count(id)) continue;
+        impl_->compile_request_fault = Impl::CompileRequestFault{id, "unknown buffer: " + std::to_string(id)};
+        return;
+    }
     if (impl_->buffers.empty()) {
         if (!impl_->d_path.empty() || !impl_->terminal.empty()) {
             try {
@@ -336,117 +327,179 @@ void ACSPL::HRAPL_CompileProject() {
         impl_->compile_request_fault = Impl::CompileRequestFault{std::nullopt, "add a buffer file first"};
         return;
     }
-    auto current = impl_->buffers.end();
-    try {
-        for (current = impl_->buffers.begin(); current != impl_->buffers.end(); ++current)
-            current->second.HRAPL_RequireStopped();
+    impl_->HRAPL_Build(impl_->HRAPL_Select(ids));
+}
 
-        std::vector<std::pair<Impl::Buffer*, std::unique_ptr<Impl::Execution>>> compiled;
-        Impl::Globals globals;
-        auto pending = impl_->retained;
-        compiled.reserve(impl_->buffers.size());
-        for (current = impl_->buffers.begin(); current != impl_->buffers.end(); ++current) {
-            auto& buffer = current->second;
-            auto execution = impl_->HRAPL_Compile(buffer);
-            Impl::HRAPL_Retain(*execution, pending);
-            Impl::HRAPL_LinkGlobals(*execution, globals);
+bool ACSPL::Impl::HRAPL_Build(const Selection& selected, bool missing_only) {
+    compile_request_fault.reset();
+    const auto rebuild = [&](const Buffer& b) {
+        return !missing_only || !b.execution;
+    };
+    auto current = selected.end();
+    try {
+        for (current = selected.begin(); current != selected.end(); ++current)
+            if (rebuild(*current->second)) current->second->HRAPL_RequireStopped();
+
+        // Preserve shared cells owned by a buffer outside this compilation.
+        Globals globals;
+        for (auto& [id, buffer] : buffers)
+            if (buffer.execution && (!selected.count(id) || !rebuild(buffer)))
+                HRAPL_LinkGlobals(*buffer.execution, globals);
+
+        std::vector<std::pair<Buffer*, std::unique_ptr<Execution>>> compiled;
+        auto pending = retained;
+        compiled.reserve(selected.size());
+        for (current = selected.begin(); current != selected.end(); ++current) {
+            auto& buffer = *current->second;
+            if (!rebuild(buffer)) continue;
+            auto execution = HRAPL_Compile(buffer);
+            HRAPL_Retain(*execution, pending);
+            HRAPL_LinkGlobals(*execution, globals);
             compiled.emplace_back(&buffer, std::move(execution));
         }
-        impl_->retained.swap(pending);
+        retained.swap(pending);
         for (auto& [buffer, execution] : compiled) {
             buffer->execution = std::move(execution);
             buffer->compile_fault.clear();
         }
+        return true;
     } catch (const std::exception& error) {
-        if (current != impl_->buffers.end()) {
-            Impl::HRAPL_RecordCompileFault(current->first, current->second, error);
-        } else {
-            impl_->compile_request_fault = Impl::CompileRequestFault{std::nullopt, error.what()};
-        }
+        if (current != selected.end()) HRAPL_RecordCompileFault(current->first, *current->second, error);
+        else compile_request_fault = CompileRequestFault{std::nullopt, error.what()};
+        return false;
     }
 }
 
-void ACSPL::HRAPL_EnableBuffer(BufferId id) {
-    impl_->HRAPL_Buffer(id).enabled = true;
+void ACSPL::Impl::HRAPL_Run(const Selection& selected, RunMode mode, bool debug)
+{
+    bool needs_compile = false;
+    for (const auto& [id, buffer] : selected) {
+        if (mode == RunMode::step && buffer->HRAPL_Status() == Status::running)
+            throw std::logic_error("pause running buffers before stepping");
+        if (!buffer->execution) needs_compile = true;
+    }
+    if (needs_compile && !HRAPL_Build(selected, true)) return;
+    for (const auto& [id, buffer] : selected) {
+        if (debug) buffer->debug_enabled = true;
+        const auto status = buffer->HRAPL_Status();
+        if (status == Status::running) continue;
+        buffer->compile_fault.clear();
+        if (status == Status::compiled) {
+            buffer->execution->machine.HRAPL_Restart();
+            if (mode == RunMode::step) {
+                buffer->mode = RunMode::continuous;
+                buffer->suspension = Suspension::paused;
+                continue;
+            }
+        }
+        buffer->HRAPL_Resume(mode);
+    }
 }
 
-void ACSPL::HRAPL_DisableBuffer(BufferId id) {
+void ACSPL::HRAPL_StartBuffer(BufferId id)
+{
     auto& buffer = impl_->HRAPL_Buffer(id);
-    buffer.enabled = false;
-    buffer.HRAPL_Pause();
+    if (buffer.HRAPL_Status() == Status::running) throw std::logic_error("buffer is already running");
+    impl_->HRAPL_Run({{id, &buffer}}, Impl::RunMode::continuous);
 }
 
-bool ACSPL::HRAPL_IsBufferEnabled(BufferId id) const {
-    return impl_->HRAPL_Buffer(id).enabled;
+void ACSPL::HRAPL_DebugBuffer(BufferId id)
+{
+    auto& buffer = impl_->HRAPL_Buffer(id);
+    if (buffer.HRAPL_Status() == Status::running) throw std::logic_error("buffer is already running");
+    impl_->HRAPL_Run({{id, &buffer}}, Impl::RunMode::continuous, true);
 }
 
-void ACSPL::HRAPL_StartBuffer(BufferId id) {
-    impl_->HRAPL_Start(id, Impl::RunMode::continuous);
-}
-
-void ACSPL::HRAPL_DebugBuffer(BufferId id) {
-    impl_->HRAPL_Start(id, Impl::RunMode::continuous, true);
-}
-
-void ACSPL::HRAPL_StepBuffer(BufferId id) {
-    impl_->HRAPL_Start(id, Impl::RunMode::step);
+void ACSPL::HRAPL_StepBuffer(BufferId id)
+{
+    auto& buffer = impl_->HRAPL_Buffer(id);
+    impl_->HRAPL_Run({{id, &buffer}}, Impl::RunMode::step);
 }
 
 void ACSPL::HRAPL_PauseBuffer(BufferId id) {
     impl_->HRAPL_Buffer(id).HRAPL_Pause();
 }
 
-void ACSPL::HRAPL_ResumeBuffer(BufferId id) {
-    auto& buffer = impl_->HRAPL_Buffer(id);
-    if (buffer.suspension == Impl::Suspension::none) return;
-    buffer.HRAPL_RequireEnabled();
-    buffer.HRAPL_Resume(buffer.mode);
+void ACSPL::HRAPL_ResumeBuffer(BufferId id)
+{
+    impl_->HRAPL_Buffer(id).HRAPL_ResumeSuspended();
 }
 
 void ACSPL::HRAPL_StopBuffer(BufferId id) {
     impl_->HRAPL_Buffer(id).HRAPL_Halt();
 }
 
-ACSPL::TickResult ACSPL::RT(BufferId id) {
-    const auto entry = impl_->buffers.find(id);
-    if (entry == impl_->buffers.end()) return {Status::not_compiled, std::nullopt};
-    auto& buffer = entry->second;
-    const auto status = buffer.HRAPL_Status();
-    if (!buffer.execution || !buffer.enabled || status == Status::suspended)
-        return {status, std::nullopt};
+void ACSPL::HRAPL_StartProject(const BufferIds& ids)
+{
+    impl_->HRAPL_Run(impl_->HRAPL_Select(ids), Impl::RunMode::continuous);
+}
 
+void ACSPL::HRAPL_DebugProject(const BufferIds& ids)
+{
+    impl_->HRAPL_Run(impl_->HRAPL_Select(ids), Impl::RunMode::continuous, true);
+}
+
+void ACSPL::HRAPL_StepProject(const BufferIds& ids)
+{
+    impl_->HRAPL_Run(impl_->HRAPL_Select(ids), Impl::RunMode::step);
+}
+
+void ACSPL::HRAPL_PauseProject(const BufferIds& ids)
+{
+    impl_->HRAPL_Apply(ids, &Impl::Buffer::HRAPL_Pause);
+}
+
+void ACSPL::HRAPL_ResumeProject(const BufferIds& ids)
+{
+    impl_->HRAPL_Apply(ids, &Impl::Buffer::HRAPL_ResumeSuspended);
+}
+
+void ACSPL::HRAPL_StopProject(const BufferIds& ids)
+{
+    impl_->HRAPL_Apply(ids, &Impl::Buffer::HRAPL_Halt);
+}
+
+const ACSPL::ProjectTick& ACSPL::RT()
+{
+    const auto now = impl_->clock ? impl_->clock() : acspl::HRAPL_MonotonicNs();
+    for (auto& [id, buffer] : impl_->buffers) {
+        impl_->HRAPL_TickBuffer(*this, id, buffer, now);
+    }
+    // 后执行的脚本可能暂停或停止前面的 Buffer，整轮结束后统一记录最终状态。
+    for (auto& [id, buffer] : impl_->buffers) buffer.cycle_status = buffer.HRAPL_Status();
+    return impl_->statuses;
+}
+
+void ACSPL::Impl::HRAPL_TickBuffer(ACSPL& controller, BufferId id, Buffer& buffer, std::uint64_t now)
+{
+    const auto status = buffer.HRAPL_Status();
+    if (status == Status::not_compiled || status == Status::suspended) return;
     auto& machine = buffer.execution->machine;
-    machine.project = this;
+    if (status == Status::compiled && machine.program.autoroutines.empty()) return;
+    machine.project = &controller;
     machine.read_state = [](void* project, unsigned target) -> unsigned {
         return static_cast<ACSPL*>(project)->HRAPL_GetProgramState(target);
     };
-    if (status == Status::compiled && machine.program.autoroutines.empty()) return {status, std::nullopt};
-    if (!machine.HRAPL_PrepareTick(buffer.mode != Impl::RunMode::stopped, buffer.autoroutines_enabled)) {
+    if (!machine.HRAPL_PrepareTick(buffer.mode != Impl::RunMode::stopped, buffer.autoroutines_enabled, now)) {
         if (machine.status == acspl::Status::fault) buffer.HRAPL_Stop();
-        return {buffer.HRAPL_Status(), std::nullopt};
+        return;
     }
     if (buffer.mode == Impl::RunMode::continuous && buffer.debug_enabled && !buffer.skip_breakpoint
         && machine.command == 0 && machine.status != acspl::Status::waiting
         && machine.pc >= machine.program.declaration_end
         && buffer.breakpoints.count(machine.program.lines[machine.pc].number)) {
         buffer.suspension = Impl::Suspension::breakpoint;
-        return {Status::suspended, std::nullopt};
+        return;
     }
     buffer.skip_breakpoint = false;
 
-    const auto outcome = machine.HRAPL_StepPrepared({impl_.get(), id, Impl::HRAPL_Dispatch});
+    const auto outcome = machine.HRAPL_StepPrepared({this, id, HRAPL_Dispatch});
     if (outcome == acspl::Status::done || outcome == acspl::Status::fault) {
         buffer.HRAPL_Stop();
     } else if (buffer.mode == Impl::RunMode::step) {
         buffer.mode = Impl::RunMode::continuous;
         buffer.suspension = Impl::Suspension::paused;
     }
-    std::optional<Move> move;
-    if (machine.has_move) {
-        move = Move{machine.axis, machine.target, machine.relative,
-            machine.has_velocity ? std::optional<double>(machine.velocity) : std::nullopt};
-    }
-    return {buffer.HRAPL_Status(), move, machine.interrupts};
 }
 
 void ACSPL::HRAPL_SetBreakpoint(BufferId id, std::size_t source_line) {

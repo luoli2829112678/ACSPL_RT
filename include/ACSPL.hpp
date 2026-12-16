@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -21,6 +22,8 @@ class ACSPL {
 public:
     /// 由宿主指定的 Buffer 编号。
     using BufferId = unsigned;
+    /// 普通 Buffer 编号列表。省略或传空列表表示全部已注册的普通 Buffer，重复编号只处理一次。
+    using BufferIds = std::vector<BufferId>;
     /// 可选的单调纳秒时钟。默认使用主机单调时钟，用于 WAIT。
     using Clock = std::uint64_t (*)();
     /// ACSPL+ Buffer 状态，数值对应 PST 的 #COMPILED、#RUN 和 #SUSPEND 位。
@@ -30,19 +33,8 @@ public:
         running = 0x03,      ///< 正在执行，包括 TILL 或 WAIT 等待期间。
         suspended = 0x07    ///< 暂停、命中断点或完成单步，执行位置保留。
     };
-    /// 脚本生成的一次点到点运动请求，由宿主处理。
-    struct Move {
-        std::size_t axis; ///< 轴编号。
-        double target;    ///< 目标位置，单位由应用约定。
-        bool relative = false; ///< /r 表示目标值是相对运动的位移。
-        std::optional<double> velocity{}; ///< /v 指定的速度，省略时由宿主决定。
-    };
-    /// 单次周期执行的结果。
-    struct TickResult {
-        Status status;            ///< 周期返回时的 Buffer 状态。
-        std::optional<Move> move; ///< 本周期产生的运动请求，没有请求时为空。
-        std::size_t interrupts = 0; ///< 当前周期的 INTERRUPT 次数，由宿主分发。
-    };
+    /// 按编号记录所有已注册普通 Buffer 在系统周期结束时的状态，不包含 D-Buffer。
+    using ProjectTick = std::map<BufferId, Status>;
 
     /// 创建空系统，使用默认的编译上限。
     ACSPL();
@@ -61,40 +53,49 @@ public:
     void HRAPL_AddDBuffer(const std::string& path);
     /// 宿主模拟终端声明。传入一行 GLOBAL 声明，之后编译的 Buffer 可访问，值保留到 Initialize。
     void HRAPL_DeclareGlobal(const std::string& declaration);
-    /// 编译指定 Buffer（#C）。失败时保留原编译结果，原因通过 HRAPL_GetFault(id) 查询。
+    /// 编译已停止的指定 Buffer，并链接其他已编译 Buffer 的 GLOBAL。
     void HRAPL_CompileBuffer(BufferId id);
-    /// 停止各 Buffer 后调用，统一检查并编译全部已添加的 Buffer。
-    /// 全部成功后才替换编译结果。失败时保留原有状态，原因通过 HRAPL_GetFault(id) 查询。
-    void HRAPL_CompileProject();
+    /// 编译 ids 指定的 Buffer，空列表表示全部。所选项须停止，全部成功才替换结果。
+    /// 保留未选项的执行位置及共享值。编译错误用 HRAPL_GetFault(id) 查询。
+    void HRAPL_CompileProject(const BufferIds& ids = {});
 
-    /// 打开宿主的执行许可。新增 Buffer 默认允许执行。
-    void HRAPL_EnableBuffer(BufferId id);
-    /// 关闭宿主的执行许可，同时挂起正在运行的 Buffer。
-    void HRAPL_DisableBuffer(BufferId id);
-    /// 查询 Buffer 是否使能。
-    bool HRAPL_IsBufferEnabled(BufferId id) const;
-
-    /// 运行 Buffer（#X）。按需编译，挂起时从当前位置恢复，沿用该 Buffer 的调试设置。
+    /// 启动或继续指定 Buffer，按需编译，沿用它的断点启用设置。
     void HRAPL_StartBuffer(BufferId id);
-    /// 调试运行（#XD）。按需编译，为该 Buffer 启用断点。
+    /// 调试启动指定 Buffer，启用它的断点。
     void HRAPL_DebugBuffer(BufferId id);
-    /// 单步（#XS）。停止时定位首行并挂起，挂起时请求下一次 RT 执行一步。
+    /// 单步指定 Buffer。停止时定位首行并挂起，挂起时请求下一次 RT 执行一步。
     void HRAPL_StepBuffer(BufferId id);
-    /// 挂起正在运行的 Buffer（#P）。
+    /// 挂起指定的运行中 Buffer，保留执行位置。
     void HRAPL_PauseBuffer(BufferId id);
-    /// 按挂起前的执行方式恢复 Buffer（RESUME）。
+    /// 恢复指定的挂起项，越过当前断点一次。
     void HRAPL_ResumeBuffer(BufferId id);
-    /// 停止执行（#S），保留编译结果和变量。
+    /// 停止指定 Buffer，取消等待，保留编译结果和变量。
     void HRAPL_StopBuffer(BufferId id);
-    /// 执行一个调度周期。分号组合和 BLOCK 共享一个周期，TILL 可暂停并在下一周期继续。
-    /// 未注册的编号返回 not_compiled。未调度执行的 Buffer 返回当前状态和空输出。
-    TickResult RT(BufferId id);
+
+    /// 启动或继续 ids 指定的 Buffer，默认全部。按需编译，运行中的保持位置。
+    void HRAPL_StartProject(const BufferIds& ids = {});
+    /// 调试启动 ids 指定的 Buffer，默认全部。断点按编号独立生效。
+    void HRAPL_DebugProject(const BufferIds& ids = {});
+    /// 对 ids 指定的 Buffer 申请单步，默认全部。若所选项中有运行项，整组拒绝。
+    void HRAPL_StepProject(const BufferIds& ids = {});
+    /// 挂起 ids 范围内正在运行的 Buffer，默认全部。
+    void HRAPL_PauseProject(const BufferIds& ids = {});
+    /// 恢复 ids 范围内已挂起的 Buffer，默认全部。已停止的主程序不会重启。
+    void HRAPL_ResumeProject(const BufferIds& ids = {});
+    /// 停止 ids 指定的 Buffer，默认全部。保留编译结果及变量，ON 例程仍能响应条件。
+    void HRAPL_StopProject(const BufferIds& ids = {});
+
+    /// 宿主每个系统周期调用一次。共用一次时钟采样，按编号升序调度全部普通 Buffer。
+    /// 未编译或挂起的 Buffer 不推进。返回各 Buffer 的周期末状态，空工程返回空表。
+    /// 状态表由控制器持有，下次调用时复用。
+    const ProjectTick& RT();
 
     /// 标记源码行上的断点。行号从 1 开始，在执行单元首行命中。
     void HRAPL_SetBreakpoint(BufferId id, std::size_t source_line);
     /// 清除指定源码行上的断点。
     void HRAPL_ClearBreakpoint(BufferId id, std::size_t source_line);
-    /// 返回当前设置的全部断点，按源码行号升序排列。
+    /// 返回指定 Buffer 的全部断点行号副本，按升序排列且不重复，无断点时返回空列表。
+    /// 注册后即可查询，无需启动调试。编号未注册时抛出 std::out_of_range。
     std::vector<std::size_t> HRAPL_GetBreakpoints(BufferId id) const;
     /// 返回当前命中的断点行号，没有命中时返回空。
     std::optional<std::size_t> HRAPL_GetBreakpointPosition(BufferId id) const;

@@ -252,7 +252,8 @@ public:
                      std::optional<std::uint64_t> epoch = std::nullopt);
     void HRAPL_Restart() noexcept;
     Status HRAPL_Step();
-    bool HRAPL_PrepareTick(bool run_main, bool scan_autoroutines = true);
+    bool HRAPL_PrepareTick(bool run_main, bool scan_autoroutines = true,
+                           std::optional<std::uint64_t> project_time = std::nullopt);
     Status HRAPL_StepPrepared(const BufferScheduler& scheduler = {});
     void HRAPL_Halt() noexcept;
     bool HRAPL_AutoroutineActive() const noexcept { return interrupted_.has_value(); }
@@ -322,6 +323,8 @@ private:
     };
     std::optional<InterruptedProgram> interrupted_;
     Clock clock_;
+    std::optional<std::uint64_t> project_time_;
+    std::uint64_t HRAPL_Now() const { return project_time_ ? *project_time_ : clock_(); }
     std::uint64_t epoch_ns_ = 0;
     bool time_sampled_ = false;
     double time_ms_ = 0;

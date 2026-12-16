@@ -7,15 +7,18 @@
 #include <initializer_list>
 #include <limits>
 
-extern "C" double HRAPL_FunDemo1(const double* args) noexcept {
+extern "C" double HRAPL_FunDemo1(const double* args) noexcept
+{
     return args == nullptr ? 10.0 : std::numeric_limits<double>::quiet_NaN();
 }
 
-extern "C" double HRAPL_FunDemo2(const double* args) noexcept {
+extern "C" double HRAPL_FunDemo2(const double* args) noexcept
+{
     return args[0] * 2.0;
 }
 
-extern "C" double HRAPL_FunDemo3(const double* args) noexcept {
+extern "C" double HRAPL_FunDemo3(const double* args) noexcept
+{
     return args[0] - args[1];
 }
 
@@ -23,14 +26,16 @@ namespace {
 using EnableHandler = int (*)(std::uint32_t axis) noexcept;
 std::atomic<EnableHandler> enable_handler{nullptr};
 
-bool HRAPL_IsValidAxis(const double* args, double maximum) noexcept {
+bool HRAPL_IsValidAxis(const double* args, double maximum) noexcept
+{
     if (!args) return false;
     const auto axis = args[0];
     return std::isfinite(axis) && axis >= 0 && axis <= maximum && std::trunc(axis) == axis;
 }
 
 void HRAPL_PrintMotionAxes(const char* name, const double* values, std::size_t axis_count,
-                       std::uint32_t switches) noexcept {
+                       std::uint32_t switches) noexcept
+{
     std::printf("ACSPL %s", name);
     if (switches & ACSPLAxisSwitchBptp2) std::printf("/2");
     for (unsigned bit = 0; bit < 26; ++bit) {
@@ -53,14 +58,19 @@ void HRAPL_PrintMotionAxes(const char* name, const double* values, std::size_t a
 class HRAPL_MotionArguments {
 public:
     HRAPL_MotionArguments(const double* values, std::size_t axes, std::size_t count, std::uint32_t switches) noexcept
-        : values_(count ? values + axes : nullptr), remaining_(count), switches_(switches) {}
+        : values_(count ? values + axes : nullptr), remaining_(count), switches_(switches)
+    {
+    }
 
     bool Has(char option) const noexcept
     {
         return (switches_ & (std::uint32_t{1} << (option - 'a'))) != 0;
     }
 
-    std::size_t Remaining() const noexcept { return remaining_; }
+    std::size_t Remaining() const noexcept
+    {
+        return remaining_;
+    }
 
     double Take() noexcept
     {
@@ -143,7 +153,8 @@ void HRAPL_PrintMatrix(const double* data, std::size_t stride, std::size_t rows,
     std::putchar(']');
 }
 
-double HRAPL_ReadAxisVariable(const char* name, const double* args) noexcept {
+double HRAPL_ReadAxisVariable(const char* name, const double* args) noexcept
+{
     if (!HRAPL_IsValidAxis(args, ACSPLAxisMaxIndex)) return std::numeric_limits<double>::quiet_NaN();
     if constexpr (DEBUG_API != 0)
     {
@@ -153,7 +164,8 @@ double HRAPL_ReadAxisVariable(const char* name, const double* args) noexcept {
     return 0;
 }
 
-void HRAPL_PrintMotionFormula(const char* name, std::uint32_t axis, const char* formula, std::size_t size) noexcept {
+void HRAPL_PrintMotionFormula(const char* name, std::uint32_t axis, const char* formula, std::size_t size) noexcept
+{
     std::printf("ACSPL %s 目标轴=[%lu] 公式=[", name, static_cast<unsigned long>(axis));
     if (size != 0) std::fwrite(formula, 1, size, stdout);
     std::printf("]\n");
@@ -162,13 +174,15 @@ void HRAPL_PrintMotionFormula(const char* name, std::uint32_t axis, const char* 
 
 namespace acspl::host {
 
-void HRAPL_SetEnableHandler(EnableHandler handler) noexcept {
+void HRAPL_SetEnableHandler(EnableHandler handler) noexcept
+{
     enable_handler.store(handler, std::memory_order_relaxed);
 }
 
 } // namespace acspl::host
 
-extern "C" double HRAPL_InvokeEnable(const double* args) noexcept {
+extern "C" double HRAPL_InvokeEnable(const double* args) noexcept
+{
     if (!HRAPL_IsValidAxis(args, std::numeric_limits<std::uint32_t>::max())) {
         return std::numeric_limits<double>::quiet_NaN();
     }

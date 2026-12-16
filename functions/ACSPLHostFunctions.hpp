@@ -224,7 +224,7 @@ extern "C" void HRAPL_AxisCSDestroy(const double* values, std::size_t axis_count
 /// 入参：依次传入物理轴及所依赖的逻辑轴，无附加参数。
 extern "C" void HRAPL_AxisDepends(const double* values, std::size_t axis_count, std::size_t arg_count, std::uint32_t switches) noexcept;
 
-/// 将指定轴切换为外部位置跟随。
+/// 将指定轴切换为外部位置跟随。 
 /// 入参：单个轴号，无附加参数。
 extern "C" void HRAPL_AxisFollow(const double* values, std::size_t axis_count, std::size_t arg_count, std::uint32_t switches) noexcept;
 

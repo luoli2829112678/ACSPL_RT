@@ -13,18 +13,20 @@
 | 初始化并清空全部 Buffer | `HRAPL_Initialize(max_line_tokens = 128, clock = nullptr)` |
 | 添加 Buffer 并读取文件 | `HRAPL_AddBuffer(id, path)`，路径为 UTF-8 编码的 `std::string` |
 | 公共声明 | `HRAPL_AddDBuffer(path)` 在编译前载入一份声明文件，`HRAPL_DeclareGlobal("GLOBAL INT count")` 由宿主登记内存持久变量 |
-| 编译 | `HRAPL_CompileBuffer(id)` 对应 `#C`，`HRAPL_CompileProject()` 批量编译 |
-| 启动或恢复运行 | `HRAPL_StartBuffer(id)` 对应 `#X`，沿用 Buffer 的调试设置 |
-| 启动或恢复调试运行 | `HRAPL_DebugBuffer(id)` 对应 `#XD`，命中断点时挂起 |
-| 挂起或恢复当前执行 | `HRAPL_PauseBuffer(id)` 对应 `#P`，`HRAPL_ResumeBuffer(id)` 对应 `RESUME` |
-| 执行一个周期 | `RT(id)`，返回状态、可选 PTP 请求和中断次数 |
-| 单步 | `HRAPL_StepBuffer(id)` 对应 `#XS`。停止时定位首行，挂起时请求下一周期执行 |
+| 编译 | `HRAPL_CompileBuffer(id)`、`HRAPL_CompileProject(ids)` |
+| 启动 | `HRAPL_StartBuffer(id)`、`HRAPL_StartProject(ids)` |
+| 调试 | `HRAPL_DebugBuffer(id)`、`HRAPL_DebugProject(ids)` |
+| 暂停 | `HRAPL_PauseBuffer(id)`、`HRAPL_PauseProject(ids)` |
+| 恢复 | `HRAPL_ResumeBuffer(id)`、`HRAPL_ResumeProject(ids)` |
+| 停止 | `HRAPL_StopBuffer(id)`、`HRAPL_StopProject(ids)` |
+| 单步 | `HRAPL_StepBuffer(id)`、`HRAPL_StepProject(ids)` |
+| 系统周期 | `const ProjectTick& RT();` 每周期调用一次，按编号返回各普通 Buffer 在周期结束时的 `Status` |
 | 设置和查询断点 | `HRAPL_SetBreakpoint(id, line)`、`HRAPL_ClearBreakpoint(id, line)`、`HRAPL_GetBreakpoints(id)`、`HRAPL_GetBreakpointPosition(id)` |
 | 查询状态、PST 和最近执行行 | `HRAPL_GetStatus(id)`、`HRAPL_GetProgramState(id)`、`HRAPL_GetSourceLine(id)` |
 | 查询等待和编译或运行故障 | `HRAPL_IsWaiting(id)`、`HRAPL_IsTimedWaiting(id)`、`HRAPL_GetFault(id)` |
 | 读写变量 | `HRAPL_GetVariableValue(id, name)`、`HRAPL_SetVariableValue(id, name, value)` |
 | 清零已停止的 Buffer 的局部变量 | `HRAPL_ClearBufferVariables(id)` |
-| 停止或停止并取消编译 | `HRAPL_StopBuffer(id)` 对应 `#S`，`HRAPL_ResetBuffer(id)` 对应 `#SR` |
+| 取消编译 | `HRAPL_ResetBuffer(id)`，仅重置指定 Buffer |
 
 | Buffer 状态 | `HRAPL_GetStatus(id)` | PST 状态位 |
 |---|---|---|
@@ -33,21 +35,42 @@
 | 运行中 | `Status::running` | `0x03` (`#COMPILED`、`#RUN`) |
 | 挂起 | `Status::suspended` | `0x07` (`#COMPILED`、`#RUN`、`#SUSPEND`) |
 
-`HRAPL_GetProgramState(id)` 返回 PST 位掩码。挂起时 `#RUN` 和 `#SUSPEND` 同时置位，`RT` 以 `suspended` 为准停止推进。状态转换依据 ACSPL+ 参考手册的 PST 表和 Buffer 状态图，并用 SPiiPlus 3.14 模拟器验证。[ACSPL+ 命令与变量参考手册 v3.12，§3.10.9、§6.3.5–6](https://manuals.plus/m/01de08c4e50e4f7ca7a7ae0c4385271574e853f990d9c38abe1beffc28bcf73d)
+`HRAPL_GetProgramState(id)` 返回 PST 位掩码。挂起时 `#RUN` 和 `#SUSPEND` 同时置位，`RT()` 仍更新该 Buffer 的状态，保留其执行位置。状态转换依据 ACSPL+ 参考手册的 PST 表和 Buffer 状态图，并用 SPiiPlus 3.14 模拟器验证。[ACSPL+ 命令与变量参考手册 v3.12，§3.10.9、§6.3.5–6](https://manuals.plus/m/01de08c4e50e4f7ca7a7ae0c4385271574e853f990d9c38abe1beffc28bcf73d)
 
-宿主串行调用接口，每个周期都可调用 `RT(id)`。未注册的编号按未编译处理。未编译和挂起状态下，`RT` 保持执行位置，返回空运动请求和零次中断。已编译且空闲的 Buffer 可以触发已启用的 `ON` 自动例程。等待 `TILL` 或 `WAIT` 时 Buffer 保持 `running`，条件满足或计时到期时继续。未启动的 Buffer 第一次单步会按需编译、定位首行并挂起。之后每次单步执行一个周期，执行后再次挂起。如果当前行跨周期等待，可通过后续单步继续推进该行。
+**按勾选范围控制**　`id` 是一个普通 Buffer 编号，`ids` 是 `ACSPL::BufferIds`（`std::vector<unsigned>`）。七个 `Project` 方法中，**省略参数或传空列表均表示全部已注册的普通 Buffer**。例如 `HRAPL_StopProject({})` 和 `HRAPL_StopProject()` 均停止全部。列表可乱序或重复，每个编号只处理一次。断点始终绑定编号和源码行。见[使用手册](docs/HRAPL使用手册.md)。
 
-`STOP`、`HRAPL_StopBuffer` 和运行故障都使 Buffer 回到 `compiled`，并保留局部变量。运行错误通过 `HRAPL_GetFault(id)` 查询。再次启动已编译的 Buffer 会从首个执行单元开始。`HRAPL_ResetBuffer` 保留源码并释放编译结果及局部变量。`HRAPL_StartBuffer`、`HRAPL_DebugBuffer` 和 `HRAPL_StepBuffer` 可按需编译。
+```cpp
+// 已注册 1、3、5 号，界面只勾选 1 和 5 号
+const ACSPL::BufferIds selected{1, 5};
+if (selected.empty()) return;  // “仅操作勾选项”按钮在没有勾选时直接返回
+controller.HRAPL_CompileProject(selected);
+for (auto id : selected) {
+    if (!controller.HRAPL_GetFault(id).empty()) return;
+}
+controller.HRAPL_StartProject(selected);
+// 暂停、恢复、停止同样传 selected，例如 controller.HRAPL_PauseProject(selected);
+```
 
-调用 `HRAPL_CompileBuffer` 或 `HRAPL_CompileProject` 后，使用 `HRAPL_GetFault(id)` 检查该 Buffer 的编译结果。编译失败时接口直接返回，故障消息包含 Buffer 编号、脚本路径、可用的源码行号和原因。批量编译在所有 Buffer 编译并链接成功后统一替换旧结果。按需编译失败时，Buffer 保持 `not_compiled`。
+**系统周期**　`RT()` 不接收编号。宿主每个周期只调用一次，即使所有程序都已停止或挂起也照常调用。勾选范围只影响本次控制命令。假设 3 号原本就在运行，上面启动 1、5 号后，三个程序都会继续执行。
 
-按 SPiiPlus 3.14 模拟器的行为，Buffer 首次通过 `#X` 运行时忽略已设置的断点。执行 `#XD` 后，该 Buffer 的断点保持启用，后续 `#X` 也会在断点处挂起。`#S` 和 `#SR` 保留此设置。
+```cpp
+// 周期回调中调用一次 RT()，从同一张状态表读取已注册的 1 号和 5 号
+const auto& statuses = controller.RT();
+const ACSPL::Status status1 = statuses.at(1);
+const bool paused5 = statuses.at(5) == ACSPL::Status::suspended;
+```
 
-`HRAPL_EnableBuffer`、`HRAPL_DisableBuffer` 和 `HRAPL_IsBufferEnabled` 控制本项目的宿主执行许可。新增 Buffer 默认允许执行。关闭许可会挂起正在运行的 Buffer，重新允许后可显式恢复。
+`RT()` 按编号升序检查全部普通 Buffer，共用一次时钟采样。`ACSPL::ProjectTick` 是 `std::map<BufferId, Status>`，只返回状态。未编译或保持挂起的 Buffer 也在表中，执行位置不推进。空工程返回空表。控制器下轮复用该表，需保留某个状态时可像上面的 `status1` 一样按值复制。
+
+编译时所选项须停止，全部成功后才统一替换。未选项可继续运行，已共享的 GLOBAL 值保留。启动、调试和单步按需编译所选范围内尚未编译的程序。编译或运行错误按编号查询 `HRAPL_GetFault(id)`。全选时要遍历所有已注册编号检查故障。`STOP` 后保留编译结果，已启用的 `ON` 仍可触发。
+
+首次普通启动忽略断点，调试启动后该 Buffer 保留断点启用设置。命中时只挂起该 Buffer。对停止项首次单步会定位并挂起，后续单步在下次调度时推进一个周期。`WAIT` 或 `TILL` 期间保持 `running`。
+
+`ENABLEON` 和 `DISABLEON` 只控制 `ON` 自动例程的触发。`ENABLE` 和 `DISABLE` 操作电机轴。
 
 ## 轴使能和运动示例
 
-`examples/axis_motion.pro` 使能 0 号轴，再演示相对 PTP、默认速度 SPTP 和指定速度的多轴 SPTP。`examples/main.cpp` 演示如何加载脚本、编译工程、启动 Buffer 并按周期调用 `RT()`。默认轴控入口将请求参数打印到终端。项目构建一个 `HRAPL_Test` 可执行程序和 `HRAPL` 静态库。
+项目只提供一个可运行示例。[main.cpp](examples/main.cpp) 加载 [axis_motion.pro](examples/axis_motion.pro)，编译并启动工程，然后按周期调用 `RT()`。脚本依次演示 0 号轴使能、相对 PTP、默认速度 SPTP 和指定速度的多轴 SPTP。默认轴控入口只打印请求参数。构建产物为 `HRAPL_Test` 可执行程序和 `HRAPL` 静态库。
 
 ## 快速开始
 
@@ -56,11 +79,17 @@
 ```powershell
 cmake -S . -B build
 cmake --build build --config Release
+.\build\Release\HRAPL_Test.exe
+ctest --test-dir build -C Release --output-on-failure
+```
+
+`HRAPL_Demo` 是唯一的 CTest 用例，直接运行同一个 `HRAPL_Test`。也可以用该程序的命令行模式检查、生成、执行或调试同一脚本。
+
+```powershell
 .\build\Release\HRAPL_Test.exe check examples/axis_motion.pro
 .\build\Release\HRAPL_Test.exe compile examples/axis_motion.pro build/generated
 .\build\Release\HRAPL_Test.exe run examples/axis_motion.pro
 .\build\Release\HRAPL_Test.exe debug examples/axis_motion.pro
-.\build\Release\HRAPL_Test.exe
 ```
 
 如果使用 Ninja 等单配置生成器，可在配置时指定 `-DCMAKE_BUILD_TYPE=Release`，可执行文件在 `build/` 下。Linux 上也可以直接用 Make：
@@ -71,7 +100,7 @@ make demo
 
 CLI 的 `check` 检查词法、语法、变量和控制块，错误带源码行号。它无法预知依赖运行时输入的除零或整数越界。`run` 打印每周期状态和最终变量，退出码 0 表示完成、1 表示错误、2 表示等待输入、3 表示达到周期上限。默认上限为 10000，可用 `--max-ticks N` 修改。
 
-调试时可用 `break 3` 在 PTP 执行前设置断点，再用 `continue`、`where` 和 `step` 查看执行位置并单步运行。
+调试所附脚本时可用 `break 9` 在 PTP 执行前设置断点，再用 `continue`、`where` 和 `step` 查看执行位置并单步运行。
 
 交叉编译分两步。在开发机运行 `HRAPL_Test compile your.prg generated`，再用目标 C++17 工具链编译生成的 `acspl.cpp`，并把生成目录加入头文件路径。C 和 C++ 总线模块均可包含 `acspl.h`。为了与主机执行器保持一致，请保留 IEEE 浮点语义和逐步舍入，例如 GCC 或 Clang 使用 `-O2 -fno-fast-math -ffp-contract=off`。程序变更后重新生成、编译并链接。当前每个生成库包含一个静态程序，可为同一程序建立多个独立上下文。
 
@@ -90,7 +119,7 @@ ACSPL_Status status = ACSPL_RT(&ctx);
 
 调用一次最多推进一个执行单元，即一个普通源码行或一个 `BLOCK...END` 块。空行、注释、声明不占周期。TILL 条件为假时返回 `ACSPL_WAITING`，下次从该条件恢复。WAIT 对毫秒表达式求值一次，之后每次调用检查是否到期。宿主可传入单调纳秒时钟，默认使用系统单调时钟。生成接口的 `STOP` 返回 `ACSPL_DONE`，后续调用仍可检查已启用的 `ON` 条件。执行到末尾且未执行 `STOP` 返回 `ACSPL_FAULT` 并记录错误 3114。`source_line` 从 1 起算，发生故障时指向出错的命令。
 
-所有轴控指令都在执行当周期调用 `functions/host_functions.cpp` 中对应的入口。单轴 PTP 还通过原有 `move_count` 和 `move` 字段提供该周期的运动参数。每个执行单元最多一个 PTP。编译生成的脚本如果使用轴控指令或自定义宿主函数，链接时加入 `functions/host_functions.cpp`。
+所有轴控指令都在执行当周期调用 `functions/host_functions.cpp` 中对应的入口。每个执行单元最多一个 PTP。生成的 C 接口还可通过 `ctx.move_count` 和 `ctx.move` 读取单轴 PTP 的运动参数，通过 `ctx.interrupt_count` 读取本周期中断次数。C++ 系统接口 `controller.RT()` 只提供状态表。编译生成的脚本如果使用轴控指令或自定义宿主函数，链接时加入 `functions/host_functions.cpp`。
 
 ## 4 kHz 调度和预算
 
@@ -120,7 +149,7 @@ clock_ns 应由宿主提供，使用实时线程可调用的单调纳秒时钟�
 | 数值函数 | `ABS`、`ACOS`、`ASIN`、`ATAN`、`ATAN2`、`CEIL`、`COS`、`EXP`、`FLOOR`、`HYPOT`、`LDEXP`、`LOG`、`LOG10`、`POW`、`ROUND`、`SIGN`、`SIN`、`SQRT`、`TAN` |
 | 系统变量 | `TIME` 以毫秒为单位。轴状态和位置等读取示例为 `AST(0).#MOVE`、`MST(0).#ENABLED`、`FPOS0`，宿主占位返回 0 |
 | Buffer 与设备变量 | C++ 工程中 `PST(id).#RUN` 读取真实程序状态。MFLAGS、VEL、ACC、DEC、JERK、KDEC、IN、OUT、CTIME 由 `functions/system_variables.cpp` 占位，写入只打印，读取默认 0，CTIME 默认 1 ms |
-| 宿主事件 | `INTERRUPT`，通过本周期结果向宿主交付次数 |
+| 宿主事件 | `INTERRUPT` 按周期累加次数，命令行 `run` 显示非零计数，生成的 C 接口可读 `ctx.interrupt_count` |
 | 轴指令 | `AXISDEF X = 0`、`ENABLE X`、`ENABLE (0,1)`、`FCLEAR ALL`、`HOME/e X, 34`、`PTP/r/v 2, 7, 20`、`JOG/v (0,1), 20, -+`，其余入口见 `functions/axis_commands.def` |
 
 矩阵指令在编译时检查输入与输出尺寸。执行中可将输入矩阵用作目标，计算成功后才写回结果。奇异矩阵或非有限结果会触发运行故障。解释器与生成的 C++ 都在一个执行单元内完成计算，并在执行前分配临时空间。本项目未实现 ACSPL+ 控制器对大矩阵的跨周期调度，`MATRIXMUL`、`MATRIXINV` 和 `MATRIXDIV` 的耗时随矩阵规模增长，计入执行该行的周期预算。
@@ -178,11 +207,4 @@ D-Buffer 的 `GLOBAL STATIC` 和宿主登记的全局变量在同一对象中跨
 
 ## 文件
 
-`src/` 包含编译器、主机运行时和 CLI。`templates/` 提供原生运行时骨架。参见[完整使用手册](docs/HRAPL使用手册.md)、[公共声明](examples/shared.dbuf)、[结构体与函数](examples/routines.pro)和[项目回归测试](tests/project.cpp)。
-
-```sh
-./build/HRAPL_Test run examples/producer.pro --dbuffer examples/shared.dbuf
-./build/HRAPL_Test run examples/routines.pro
-./build/HRAPL_Test run examples/system_variables.pro
-ctest --test-dir build --output-on-failure
-```
+`src/` 包含编译器、主机运行时和 CLI。`templates/` 提供原生运行时骨架。公共声明、双 Buffer 调度、结构体与函数等用法见[完整使用手册](docs/HRAPL使用手册.md)。

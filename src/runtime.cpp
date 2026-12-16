@@ -213,7 +213,7 @@ double Machine::HRAPL_Evaluate(const std::vector<Operand>& expr) {
             stack_.push_back(HRAPL_LoadValue(HRAPL_VariableStorage(array)[offset], term.op == Op::inc_element));
         } else if (term.op == Op::time) {
             if (!time_sampled_) {
-                time_ms_ = static_cast<double>(clock_() - epoch_ns_) / 1000000.0;
+                time_ms_ = static_cast<double>(HRAPL_Now() - epoch_ns_) / 1000000.0;
                 time_sampled_ = true;
             }
             stack_.push_back(time_ms_);
@@ -438,7 +438,7 @@ std::size_t HRAPL_ArrayCopyCapacity(const Program& program) {
 
 std::uint64_t Machine::HRAPL_RemainingDelayNs() const {
     if (!wait_duration_ns_) return 0;
-    const auto elapsed = clock_() - wait_start_ns_;
+    const auto elapsed = HRAPL_Now() - wait_start_ns_;
     return elapsed < wait_duration_ns_ ? wait_duration_ns_ - elapsed : 0;
 }
 
@@ -453,7 +453,7 @@ bool Machine::HRAPL_Delay(const std::vector<Operand>& expr, std::string_view ins
     if (ms < 0 || ns >= 0x1p64)
         throw std::runtime_error(std::string(instruction) + " duration out of range");
     if (ns == 0) return false;
-    wait_start_ns_ = clock_();
+    wait_start_ns_ = HRAPL_Now();
     wait_duration_ns_ = static_cast<std::uint64_t>(ns);
     return true;
 }
@@ -487,7 +487,9 @@ Status Machine::HRAPL_Step() {
     return status;
 }
 
-bool Machine::HRAPL_PrepareTick(bool run_main, bool scan_autoroutines) {
+bool Machine::HRAPL_PrepareTick(bool run_main, bool scan_autoroutines,
+                                std::optional<std::uint64_t> project_time) {
+    project_time_ = project_time;
     has_move = false;
     interrupts = 0;
     time_sampled_ = false;

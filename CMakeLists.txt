@@ -36,10 +36,6 @@ target_compile_definitions(HRAPL_Test PRIVATE HRAPL_DEMO_SCRIPT="${CMAKE_CURRENT
 
 include(CTest)
 if(BUILD_TESTING)
-    add_executable(HRAPL_ProjectTests tests/project.cpp)
-    target_link_libraries(HRAPL_ProjectTests PRIVATE ACSPL::ACSPL)
-    target_include_directories(HRAPL_ProjectTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-    add_test(NAME HRAPL_Project COMMAND HRAPL_ProjectTests)
-    set_tests_properties(HRAPL_Project PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    add_test(NAME HRAPL_Demo COMMAND HRAPL_Test)
 endif()
 
