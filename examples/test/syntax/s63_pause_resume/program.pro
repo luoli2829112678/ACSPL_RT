@@ -1,0 +1,5 @@
+! PAUSE 与 RESUME：暂停 1 号 Buffer，等待 10 ms 后恢复。
+PAUSE 1
+WAIT 10
+RESUME 1
+STOP

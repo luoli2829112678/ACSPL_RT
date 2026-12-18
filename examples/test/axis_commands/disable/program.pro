@@ -1,0 +1,4 @@
+! 轴控指令 DISABLE：调用宿主桥接打印请求参数。
+DISABLE (0,1), 6100
+DISABLEALL, 5
+STOP

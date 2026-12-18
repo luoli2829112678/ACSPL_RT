@@ -1,0 +1,6 @@
+! matrix shape
+MATRIX A(2)(2)
+MATRIX B(2)(3)
+MATRIX C(2)(2)
+MATRIXADD(A,B,C)
+STOP

@@ -1,0 +1,5 @@
+! 轴控指令 FCLEAR：调用宿主桥接打印请求参数。
+FCLEAR 0
+FCLEAR
+FCLEAR ALL
+STOP
