@@ -533,11 +533,12 @@ struct Block {
 };
 
 void HRAPL_AddVariable(Program& program, Variable variable, std::size_t count) {
-    if (!variable.fast_local && program.HRAPL_FindVariable(variable.name)) HRAPL_Invalid("duplicate variable: " + variable.name);
-    if (!variable.fast_local && variable.name.find('.') == std::string::npos) {
+    if (!variable.hidden_from_buffer && program.HRAPL_FindVariable(variable.name))
+        HRAPL_Invalid("duplicate variable: " + variable.name);
+    if (!variable.hidden_from_buffer && variable.name.find('.') == std::string::npos) {
         const auto prefix = variable.name + ".";
         for (const auto& existing : program.variables) {
-            if (existing.name.compare(0, prefix.size(), prefix) == 0)
+            if (!existing.hidden_from_buffer && existing.name.compare(0, prefix.size(), prefix) == 0)
                 HRAPL_Invalid("variable conflicts with STRUCT instance: " + variable.name);
         }
     }
@@ -724,6 +725,21 @@ void HRAPL_DeclareStruct(Tokens& tokens, Program& destination, const Program& ty
             const auto base = destination_base + i * field_count;
             for (auto value = begin; value != end; ++value)
                 destination.initial_values.emplace_back(base + value->first - original_base, value->second);
+        }
+    }
+}
+
+// D-Buffer 的函数已经绑定到字段槽位。保留槽位和类型，只撤出私有实例的名称。
+void HRAPL_HideDBufferLocals(Program& program)
+{
+    for (auto& field : program.variables) {
+        if (field.global || field.hidden_from_buffer) continue;
+        field.hidden_from_buffer = true;
+        // 例如 cache.item.value 同时登记了 cache 和 cache.item 两级实例。
+        for (auto dot = field.name.find('.'); dot != std::string::npos; dot = field.name.find('.', dot + 1)) {
+            const auto instance = field.name.substr(0, dot);
+            program.struct_instances.erase(instance);
+            program.instance_types.erase(instance);
         }
     }
 }
@@ -1676,7 +1692,7 @@ std::size_t HRAPL_AddFastCell(Program& program, FastFunction& function, const st
     const auto slot = program.variables.size();
     if (!program.fast_scope.emplace(name, slot).second) HRAPL_Invalid("duplicate FASTCALL local: " + name);
     Variable variable{name, integer};
-    variable.fast_local = true;
+    variable.hidden_from_buffer = true;
     if (reference) variable.fast_reference = program.fast_reference_cells++;
     HRAPL_AddVariable(program, std::move(variable), 1);
     function.cells.push_back(slot);
@@ -1846,16 +1862,19 @@ const Variable* Program::HRAPL_FindVariable(std::string_view name) const {
         if (cell != fast_scope.end()) return &variables[cell->second];
     }
     for (const auto& variable : variables) {
-        if (!variable.fast_local && variable.name == name) return &variable;
+        if (!variable.hidden_from_buffer && variable.name == name) return &variable;
     }
     return nullptr;
 }
 
-Program HRAPL_Compile(std::string_view source, std::size_t token_limit, std::string_view declarations) {
+Program HRAPL_Compile(std::string_view source, std::size_t token_limit,
+                      std::string_view declarations, std::string_view terminal)
+{
     if (!token_limit) HRAPL_Invalid("token limit must be positive");
     if (source.substr(0, 3) == "\xEF\xBB\xBF") source.remove_prefix(3);
     if (declarations.substr(0, 3) == "\xEF\xBB\xBF") declarations.remove_prefix(3);
-    bool in_d = !declarations.empty();
+    bool in_d = !declarations.empty() || !terminal.empty();
+    bool d_stopped = false;
     std::size_t inherited = 0;
     std::istringstream input{std::string(in_d ? declarations : source)};
     std::vector<Block> blocks;
@@ -1879,11 +1898,20 @@ Program HRAPL_Compile(std::string_view source, std::size_t token_limit, std::str
             if (!in_d) break;
             if (struct_fields || program.active_fast_function || program.active_routine || group || !blocks.empty())
                 HRAPL_Invalid("D-Buffer line " + std::to_string(number) + ": incomplete declaration");
+            // 文件末尾的 STOP 只结束 D-Buffer 文件，不影响宿主另行登记的全局声明。
+            if (!terminal.empty()) {
+                input.clear();
+                input.str(std::string(terminal));
+                terminal = {};
+                d_stopped = false;
+                continue;
+            }
             program.declaration_end = program.entry = program.lines.size();
             for (const auto& f : program.routines)
                 if (!f.entry) HRAPL_Invalid("D-Buffer line " + std::to_string(f.declaration) + ": undefined function " + f.name);
             for (const auto& f : program.fast_functions)
                 if (!f.defined) HRAPL_Invalid("D-Buffer line " + std::to_string(f.declaration_line) + ": undefined FASTCALL " + f.name);
+            HRAPL_HideDBufferLocals(program);
             inherited = program.variables.size();
             in_d = false;
             number = 0;
@@ -1897,6 +1925,7 @@ Program HRAPL_Compile(std::string_view source, std::size_t token_limit, std::str
             Tokens tokens(raw, token_limit);
             auto head = tokens.HRAPL_Peek();
             if (tokens.HRAPL_AtEnd()) continue;
+            if (in_d && d_stopped) HRAPL_Invalid("STOP must be the last statement in D-Buffer");
             if (number > std::numeric_limits<unsigned>::max())
                 HRAPL_Invalid("source line number too large");
             if (program.active_fast_function) {
@@ -1995,14 +2024,22 @@ Program HRAPL_Compile(std::string_view source, std::size_t token_limit, std::str
             const bool persistent_struct = global_struct && tokens.HRAPL_Peek(1) == "STATIC";
             const auto struct_offset = global_struct ? (persistent_struct ? 2 : 1) : 0;
             const auto type = structures.find(std::string(tokens.HRAPL_Peek(struct_offset)));
-            if (in_d && !program.active_routine && !HRAPL_DeclarationType(head) && head != "AXISDEF")
-                HRAPL_Invalid("D-Buffer accepts declarations only");
             if (type != structures.end() && std::regex_match(std::string(tokens.HRAPL_Peek(1)), identifier_pattern)) {
                 if (group || !blocks.empty()) HRAPL_Invalid("STRUCT instance is only allowed at buffer scope");
                 for (int i = 0; i < struct_offset; ++i) tokens.HRAPL_Take();
                 tokens.HRAPL_Take();
                 HRAPL_DeclareStruct(tokens, program, type->second, program, type->first, global_struct, persistent_struct);
                 continue;
+            }
+            if (in_d && !program.active_routine) {
+                if (tokens.HRAPL_Accept("STOP")) {
+                    tokens.HRAPL_Accept(";");
+                    if (!tokens.HRAPL_AtEnd()) HRAPL_Invalid("D-Buffer STOP must be on its own line");
+                    d_stopped = true;
+                    continue;
+                }
+                if (!HRAPL_DeclarationType(head) && head != "AXISDEF")
+                    HRAPL_Invalid("D-Buffer accepts declarations and an optional final STOP only");
             }
             const bool case_label = head == "CASE" || head == "DEFAULT";
             if (!blocks.empty() && blocks.back().kind == "SWITCH" && !blocks.back().case_open

@@ -134,7 +134,7 @@ struct ACSPL::Impl {
 
     std::unique_ptr<Execution> HRAPL_Compile(const Buffer& buffer) const {
         return std::make_unique<Execution>(acspl::HRAPL_Compile(buffer.source, max_line_tokens,
-            declarations + terminal), clock, epoch);
+            declarations, terminal), clock, epoch);
     }
 
     // 先校验全部编号并去重，防止遇到未知编号时只执行了部分操作。
@@ -299,7 +299,7 @@ void ACSPL::HRAPL_DeclareGlobal(const std::string& declaration) {
         || declaration.find_first_of(" \t", first + 6) != first + 6)
         throw std::invalid_argument("expected one GLOBAL declaration");
     auto pending = impl_->terminal + "\nGLOBAL STATIC" + declaration.substr(first + 6);
-    (void)acspl::HRAPL_Compile("STOP", impl_->max_line_tokens, impl_->declarations + pending);
+    (void)acspl::HRAPL_Compile("STOP", impl_->max_line_tokens, impl_->declarations, pending);
     impl_->terminal.swap(pending);
 }
 
@@ -318,7 +318,7 @@ void ACSPL::HRAPL_CompileProject(const BufferIds& ids)
     if (impl_->buffers.empty()) {
         if (!impl_->d_path.empty() || !impl_->terminal.empty()) {
             try {
-                (void)acspl::HRAPL_Compile("STOP", impl_->max_line_tokens, impl_->declarations + impl_->terminal);
+                (void)acspl::HRAPL_Compile("STOP", impl_->max_line_tokens, impl_->declarations, impl_->terminal);
             } catch (const std::exception& error) {
                 impl_->compile_request_fault = Impl::CompileRequestFault{std::nullopt, error.what()};
             }

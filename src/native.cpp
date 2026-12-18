@@ -800,7 +800,7 @@ void HRAPL_EmitNative(const Program& program, const std::filesystem::path& outpu
     for (const auto& [slot, value] : program.initial_values)
         initializers << "    c->vars[" << slot << "u] = " << value << ";\n";
     for (const auto& variable : program.variables) {
-        if (!variable.fast_local && variable.name.find('.') == std::string::npos)
+        if (!variable.hidden_from_buffer && variable.name.find('.') == std::string::npos)
             slots << "#define ACSPL_VAR_" << variable.name << ' ' << variable.base << "u\n";
     }
     for (std::size_t pc = 0; pc < program.lines.size(); ++pc) {

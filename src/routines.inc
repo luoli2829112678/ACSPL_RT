@@ -62,7 +62,7 @@ bool HRAPL_RoutineCall(std::string_view name, Tokens& tokens, const Program& p,
 std::size_t HRAPL_RoutineCell(Program& p, Variable v, bool reference) {
     const auto slot = p.variables.size();
     if (!p.fast_scope.emplace(v.name, slot).second) HRAPL_Invalid("duplicate function local: " + v.name);
-    v.fast_local = true;
+    v.hidden_from_buffer = true;
     v.routine_reference = reference;
     if (reference) v.fast_reference = p.fast_reference_cells++;
     HRAPL_AddVariable(p, std::move(v), 1);
@@ -159,7 +159,7 @@ void HRAPL_LowerCalls(Program& p, Line& line) {
             for (auto& value : call.values) self(self, value);
             const auto slot = p.variables.size();
             Variable temp{"", f.result == FastType::integer};
-            temp.fast_local = true;
+            temp.hidden_from_buffer = true;
             HRAPL_AddVariable(p, std::move(temp), 1);
             Command enter{Kind::enter, term.slot, {}, line.number};
             call.destination = slot;

@@ -48,7 +48,7 @@ void HRAPL_PrintTick(Machine& machine) {
 
 void HRAPL_PrintVariables(const Machine& machine) {
     for (const auto& variable : machine.program.variables) {
-        if (variable.fast_local || !variable.dimensions.empty()) continue;
+        if (variable.hidden_from_buffer || !variable.dimensions.empty()) continue;
         if (variable.string_capacity) {
             std::cout << variable.name << '=' << std::quoted(machine.HRAPL_GetString(variable)) << '\n';
         } else {

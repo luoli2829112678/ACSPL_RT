@@ -200,6 +200,7 @@ END
 - `CALL/RET` 支持同 Buffer 前向标签、嵌套调用及返回到同一行后续命令。调用深度最多 32。标签限 Buffer 层级。
 - `TIME` 使用宿主单调时钟。类接口起点为控制器对象创建或 `HRAPL_Initialize`，生成的 C 接口起点为 `ACSPL_Init`。这是本地运行时的时钟起点。
 - C++ 项目中的 `GLOBAL` 数值和字符串由声明一致的 Buffer 共享。`GLOBAL CONST` 的类型和值也会在 Buffer 之间核对。生成的单脚本 C++ 上下文各自保存变量，跨 Buffer 指令由 C++ 项目接口调度。
+- D-Buffer 定义的 `STRUCT` 类型可供普通 Buffer 使用。`GLOBAL Counter sharedCounter` 声明共享实例，`Counter scratch` 仅在 D-Buffer 内可见。文件末尾可单独写一行 `STOP`，不会停止普通 Buffer。见[结构体作用域示例](docs/HRAPL使用手册.md#syntax-20)。
 
 表达式按 binary64 运算，比较返回 0 或 1。脚本 INT 赋值取最近整数并检查 int32 范围。除零、非有限结果或整数越界会锁存数值故障，已执行的赋值保留。编译错误报告源码行号。
 

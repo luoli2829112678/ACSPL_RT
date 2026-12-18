@@ -150,7 +150,8 @@ struct Variable {
     bool global = false;
     std::size_t string_capacity = 0;
     bool matrix = false;
-    bool fast_local = false;
+    // 函数内部槽位和 D-Buffer 私有字段仍可按槽号访问，不参与普通 Buffer 的名称查找。
+    bool hidden_from_buffer = false;
     std::optional<std::size_t> fast_reference{};
     bool persistent = false;
     bool routine_reference = false;
@@ -234,7 +235,8 @@ struct Program {
 };
 
 std::string HRAPL_Uppercase(std::string_view text);
-Program HRAPL_Compile(std::string_view source, std::size_t token_limit = 128, std::string_view declarations = {});
+Program HRAPL_Compile(std::string_view source, std::size_t token_limit = 128,
+                      std::string_view declarations = {}, std::string_view terminal = {});
 void HRAPL_EmitNative(const Program& program, const std::filesystem::path& output);
 double HRAPL_ParseNumber(std::string_view text);
 double HRAPL_ConvertValue(double value, bool integer);

@@ -321,11 +321,12 @@ HRAPL_Test debug SOURCE [--set NAME=VALUE] [--max-ticks N] [--max-line-tokens N]
 
 ### 共享数据的生命周期
 
-D-Buffer 是一份公共声明文件，先于普通脚本解析。文件中可包含轴别名、全局变量、结构体及函数。顶层不能写运动、赋值、STOP 或 ON。HRAPL 不预置 X、Y 等轴名，实际项目可在 D-Buffer 声明，随后直接使用。修改文件后须重新加载源码快照。
+D-Buffer 先于普通脚本解析，可定义轴别名、全局变量、结构体及函数。结构体类型可供各 Buffer 使用，实例的可见范围由 `GLOBAL` 决定。文件末尾可单独写一行 `STOP`，详见[作用域示例](#syntax-20)。HRAPL 不预置 X、Y 等轴名，实际项目可在 D-Buffer 声明，随后直接使用。修改文件后须重新加载源码快照。
 
 | 数据 | 作用范围 | 保留到何时 |
 |---|---|---|
 | 普通局部变量 | 本 Buffer | STOP 后保留。重新编译时按初值创建，ClearBufferVariables 直接清零。 |
+| D-Buffer 中不带 `GLOBAL` 的结构体实例 | 仅 D-Buffer 内的代码可按名称引用 | HRAPL 为每个普通 Buffer 的 D-Buffer 函数保留独立存储。重新编译该 Buffer 时恢复初值。 |
 | GLOBAL | 同一个 ACSPL 对象中链接的 Buffer | 局部重编译沿用未选项持有的同名共享值。全部持有者一起重编译时按初值建立。 |
 | GLOBAL STATIC | D-Buffer 声明，同一对象共享 | 取消编译、重编译和再次启动后保留。重新初始化、销毁对象或退出进程后丢失。 |
 | HRAPL_DeclareGlobal | 宿主登记，后续编译导入 | 和 STATIC 一样保存在内存里。未连接控制器终端，未实现 #VGV 和闪存。 |
@@ -336,7 +337,7 @@ D-Buffer 是一份公共声明文件，先于普通脚本解析。文件中可�
 **公共文件** `shared.dbuf`
 
 ```acspl
-! D-Buffer 只声明公共对象，不执行主程序。
+! D-Buffer 不参与主程序调度。
 AXISDEF FeedAxis = 0
 GLOBAL INT count
 GLOBAL STATIC INT starts = 10
@@ -355,6 +356,7 @@ INT nextCount(INT stepSize) {
     count = count + stepSize
     RET count
 }
+STOP
 ```
 
 **Buffer 0** 的 `producer.pro` 写入共享数据，并调用一次包含 WAIT 的公共函数。
@@ -715,22 +717,50 @@ STOP
 
 #### D-Buffer 公共声明区
 
-**支持**　HRAPL_AddDBuffer(path) 载入一份公共声明。支持 GLOBAL、AXISDEF、STRUCT、普通函数和 FASTCALL，普通 Buffer 可直接引用。
+用 `HRAPL_AddDBuffer(path)` 加载一次声明文件。普通 Buffer 可以直接使用其中的结构体类型、全局实例、轴别名、普通函数和 FASTCALL。
 
-**不支持**　D-Buffer 顶层执行指令、ON、默认预置轴名和控制器闪存保存。
+| 在 D-Buffer 中的写法 | 普通 Buffer 能做什么 |
+|---|---|
+| `STRUCT Counter { ... }` | 使用 `Counter` 声明自己的局部实例。 |
+| `GLOBAL Counter sharedCounter` | 直接读写 `sharedCounter.value`，所有已链接的 Buffer 共享该字段。 |
+| `Counter scratch` | 无法直接读写该实例。普通 Buffer 可另行声明同名实例，两者独立。 |
+| 文件末尾的 `STOP` | 可省略。它只标记 D-Buffer 文件结束，不占用 RT 周期，也不会停止普通 Buffer。 |
+
+**D-Buffer 文件** `shared.dbuf`
 
 ```acspl
-! shared.dbuf
-GLOBAL INT count
-```
-
-```acspl
-! producer.pro
-count = count + 1
+STRUCT Counter {
+    INT value
+}
+Counter scratch
+GLOBAL Counter sharedCounter
+INT nextValue() {
+    scratch.value = scratch.value + 1
+    RET scratch.value
+}
 STOP
 ```
 
-两个文件分别保存后以 --dbuffer 运行，count 由 0 变为 1。
+**Buffer 0** 首次运行时，局部实例的值为 7，`nextValue()` 使用 D-Buffer 内的实例，返回 1。
+
+```acspl
+Counter scratch
+scratch.value = 7
+sharedCounter.value = scratch.value + nextValue()
+STOP
+```
+
+**Buffer 1** 在同一工程中等 0 号运行结束后再启动，`result` 为 8。
+
+```acspl
+INT result
+result = sharedCounter.value
+STOP
+```
+
+若把 1 号的第 2 行改成 `result = scratch.value`，编译会在该行报错。1 号没有自己的 `scratch`，也不能直接访问 D-Buffer 或 0 号的局部实例。宿主按编号查询变量时遵循同样的可见范围。
+
+**语法限制**　末尾的 `STOP` 可带分号或行尾注释，后面只允许空行和注释。D-Buffer 顶层仍禁止赋值、运动指令和 `ON`。普通数值、字符串和矩阵变量仍须声明为 `GLOBAL`。
 
 <a id="syntax-21"></a>
 
@@ -836,7 +866,7 @@ STOP
 
 #### STRUCT 类型和字段
 
-**支持**　在 D-Buffer 或本地定义数值、数组、STRING 和嵌套结构体字段。在 D-Buffer 可声明 GLOBAL 结构体实例。
+**支持**　在 D-Buffer 或本地定义数值、数组、STRING 和嵌套结构体字段。D-Buffer 可以声明私有实例和 `GLOBAL` 共享实例，见[作用域示例](#syntax-20)。
 
 **不支持**　递归类型、MATRIX 字段。字段必须先于方法声明。
 
@@ -2111,7 +2141,7 @@ STOP
 
 | 现象 | 诊断与处理 |
 |---|---|
-| `D-Buffer line N` | 先检查公共文件第 N 行。仅允许声明和函数定义。普通 Buffer 行号从各自文件的第一行计算。 |
+| `D-Buffer line N` | 检查公共文件第 N 行。顶层可写声明、函数定义及可选的末尾 `STOP`。普通 Buffer 从各自文件的第 1 行开始计数。 |
 | `read-only system variable` | IN 和 PST 仅可读。需要写数字输出时用 OUT。 |
 | `returned a non-finite value` | 检查函数输入范围、轴号、端口、位值或 CTIME 的允许值。 |
 | `function ended without RET` | 给每条执行路径补 RET，VOID 函数也要显式返回。 |
@@ -2127,7 +2157,7 @@ STOP
 
 | 原厂项目 | HRAPL 当前范围 | 原厂手册 |
 | --- | --- | --- |
-| D-Buffer 公共声明区 | 支持　HRAPL_AddDBuffer(path) 载入一份公共声明。支持 GLOBAL、AXISDEF、STRUCT、普通函数和 FASTCALL，普通 Buffer 可直接引用。<br>不支持　D-Buffer 顶层执行指令、ON、默认预置轴名和控制器闪存保存。 | 编程指南 §2.3.3，pp.37–38 |
+| D-Buffer 公共声明区 | 支持　GLOBAL、AXISDEF、STRUCT、普通函数、FASTCALL 和可选的末尾 STOP。普通 Buffer 可使用结构体类型和 GLOBAL 实例，不能直接访问私有实例。<br>不支持　顶层赋值、运动指令、ON、默认预置轴名和控制器闪存保存。 | 编程指南 §2.3.3，pp.37–38 |
 | 终端持久全局变量 | 支持　宿主调用 HRAPL_DeclareGlobal 注册一行 GLOBAL 声明。后续编译可见，值保留到重新初始化或销毁对象。<br>不支持　原厂在线通信终端、#VGV 和进程退出后的保存。 | ACSPL+ Programmer’s Guide v3.14 §3.3.2，p.56 |
 | STATIC 持久存储 | 支持　D-Buffer 的 GLOBAL STATIC 在同一控制器对象中跨停止、取消编译和重新编译保留。<br>不支持　普通 Buffer 声明 STATIC、重新初始化或断电后恢复。 | ACSPL+ Commands & Variables Reference Guide v3.14 §3.19.7，p.573 |
 | STRUCT 成员函数与整结构传递 | 支持　在类型内定义方法，或声明后用类型名::方法名实现。整体参数按引用传递，成员改动写回实例。<br>不支持　自定义构造函数、以结构体数组元素调用方法或传递整个数组。 | 编程指南 §3.5.4–3.5.5，pp.62–64 |
